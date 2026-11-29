@@ -1832,12 +1832,20 @@ export function createApp({ config, store, sessions, observer, deployments, vers
     if (p instanceof Response) return p;
     try { store.discardServiceDraft(c.req.param("id"), actorOf(p)); return c.json(store.serviceDraft(c.req.param("id"))); } catch (error) { return takeoverFailed(c, error); }
   });
+  // 2026-11-29: the certificate on each item's hosts, read as confirming reads the files; nothing is kept.
+  api.post("/api/services/drafts/:id/host-certs", async (c) => {
+    const p = await authenticate(c, "admin");
+    if (p instanceof Response) return p;
+    if (!takeover) return noTakeover(c);
+    try { return c.json(await takeover.hostCerts(c.req.param("id"), actorOf(p))); } catch (error) { return takeoverFailed(c, error); }
+  });
   api.post("/api/services/drafts/:id/confirm", async (c) => {
     const p = await authenticate(c, "admin");
     if (p instanceof Response) return p;
     if (!takeover) return noTakeover(c);
     try {
-      // S40: {certs: {<item id>: {cert, version}}}, the library certificate each service's executor connects with.
+      // S40: {certs: {<item id>: {cert, version} | {host: true}}}, the certificate each service's executor connects with:
+      // a library version, or the one on the host, saved to the library as the service's own (2026-11-29).
       const body = await c.req.json().catch(() => ({})) as { certs?: unknown };
       const done = await takeover.confirm(c.req.param("id"), actorOf(p), body?.certs);
       graph.schedule(`takeover of draft ${c.req.param("id")}`, actorOf(p));

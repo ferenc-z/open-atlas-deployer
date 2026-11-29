@@ -218,14 +218,18 @@ test("confirming registers every item and its revision 1 in one transaction (tra
 });
 
 /** A Takeover over a real store and handoff; the "executor" answers svc-read jobs whenever the confirmation waits. */
-function harness(o: { box?: boolean; oma?: OmaSessions; alter?: (path: string, text: string) => string; kinds?: string[]; found?: Discovered[]; ignoreConf?: boolean; keystore?: Buffer } = {}) {
-  const store = new Store(":memory:");
+function harness(o: { box?: boolean; oma?: OmaSessions; alter?: (path: string, text: string) => string; kinds?: string[]; found?: Discovered[]; ignoreConf?: boolean; keystore?: Buffer | ((dir: string) => Buffer); stores?: boolean; noLib?: boolean; now?: Date } = {}) {
+  const store = new Store(":memory:", o.now ? () => o.now! : undefined);
   const handoff = new Handoff(store);
   const box = o.box === false ? undefined : new SecretBox(randomBytes(32).toString("base64"));
   store.setHeartbeat("local", { executor: "service", version: "0.7.3", protocols: [2], kinds: o.kinds ?? ["svc-discover", "svc-read", "executor-upgrade", "svc-discover@2", "svc-read@2"] }, "service");
   const found = o.found ?? lab();
   // The discovery as the executor would have stored it, with each nifi.properties hash matching what the read sends.
-  const text = (conf: string) => `nifi.sensitive.props.key=s3cret-${conf.length}\nnifi.web.https.port=1\n`;
+  // stores: the toolkit client's keystore and truststore on every node, with their passwords in nifi.properties.
+  const tk = JSON.parse(certFile("config.json").toString("utf8")) as Record<string, string>;
+  const tls = o.stores ? `nifi.security.keystore=./conf/keystore.jks\nnifi.security.keystoreType=jks\nnifi.security.keystorePasswd=${tk.keyStorePassword}\nnifi.security.keyPasswd=${tk.keyPassword}\nnifi.security.truststore=./conf/truststore.jks\nnifi.security.truststoreType=jks\nnifi.security.truststorePasswd=${tk.trustStorePassword}\n` : "";
+  const text = (conf: string) => `nifi.sensitive.props.key=s3cret-${conf.length}\nnifi.web.https.port=1\n${tls}`;
+  const binary = (name: string, path: string, bytes: Buffer) => ({ name, path, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length, modifiedAt: "t", content: bytes.toString("base64") });
   const confOf = (i: Record<string, any>) => String(i.confDir ?? `${i.installDir}/conf`);
   for (const d of found) d.instance.files = [{ name: "nifi.properties", path: `${confOf(d.instance)}/nifi.properties`, sha256: createHash("sha256").update(text(confOf(d.instance))).digest("hex"), size: 1, modifiedAt: "t" }];
   store.queueExecutorJob("svc-discover-1", "local", { protocol: 2, id: "svc-discover-1", kind: "svc-discover" }, undefined, "service");
@@ -240,14 +244,15 @@ function harness(o: { box?: boolean; oma?: OmaSessions; alter?: (path: string, t
       const conf = !o.ignoreConf && typeof job.confDir === "string" ? job.confDir : `${dir}/conf`;
       const content = (o.alter ?? ((_p, t) => t))(dir, text(conf));
       const meta = { name: "nifi.properties", path: `${conf}/nifi.properties`, sha256: createHash("sha256").update(content).digest("hex"), size: content.length, modifiedAt: "t" };
-      const store_ = o.keystore ? [{ name: "keystore", path: `${conf}/keystore.jks`, sha256: createHash("sha256").update(o.keystore).digest("hex"), size: o.keystore.length, modifiedAt: "t", content: o.keystore.toString("base64") }] : [];
+      const keystore = typeof o.keystore === "function" ? o.keystore(dir) : o.keystore ?? (o.stores ? certFile("keystore.jks") : undefined);
+      const store_ = [...(keystore ? [binary("keystore", `${conf}/keystore.jks`, keystore)] : []), ...(o.stores ? [binary("truststore", `${conf}/truststore.jks`, certFile("truststore.jks"))] : [])];
       handoff.putEnvContent(String(job.id), JSON.stringify({ installDir: dir, files: [{ ...meta, content: Buffer.from(content).toString("base64") }, ...store_] }));
       handoff.putStatus(String(job.id), { state: "succeeded", steps: [], result: { installDir: dir, files: [meta], missing: ["authorizers.xml"] } as never });
     }
   };
   const takeover = new Takeover({ store, handoff, ...(box ? { box } : {}), ...(o.oma ? { oma: o.oma } : {}), environment: () => "UAT", hosts: () => ["local"], sleep: answer, readTimeoutMs: 2000, pollMs: 1 });
   // The library certificate every confirmation chooses unless the test passes its own.
-  const lib = box ? libraryCert(store, box) : undefined;
+  const lib = box && !o.noLib ? libraryCert(store, box) : undefined;
   const confirm = takeover.confirm.bind(takeover);
   takeover.confirm = (id, actor, certs) => confirm(id, actor, certs !== undefined || !lib ? certs : Object.fromEntries(store.serviceDraft(id)!.items.map((i) => [i.id, { cert: lib.cert, version: lib.version }])));
   return { store, handoff, takeover, box, requests, lib };
@@ -366,6 +371,78 @@ test("S41 step 6: confirming needs a certificate for every item, and a keystore 
   assert.equal(ok.draft.state, "confirmed");
   assert.equal(same.store.serviceCertBindings().length, ok.registered.length);
   same.store.close();
+});
+
+test("2026-11-29: the certificate on the host is kept as it is: saved to the library as the service's own and bound", async () => {
+  const h = harness({ stores: true, noLib: true });
+  const { draft } = h.takeover.createDraft(admin);
+  const ids = draft.items.map((i) => i.id);
+  // The page's look before confirming: the host's certificate, in no library version yet.
+  const seen = await h.takeover.hostCerts(draft.id, admin);
+  for (const id of ids) assert.deepEqual([seen.items[id]?.state, (seen.items[id] as { matches?: unknown[] }).matches], ["ok", []], id);
+  assert.match((seen.items[ids[0]!] as { subject: string }).subject, /CN=S2S/);
+  assert.equal(h.store.nifiCerts().length, 0, "looking keeps nothing");
+  // A name taken already gets a number.
+  const pre = sealVersion(readUpload([{ name: "keystore.jks", bytes: certFile("keystore.jks") }, { name: "truststore.jks", bytes: certFile("truststore.jks") }, { name: "config.json", bytes: certFile("config.json") }] as never), h.box!);
+  h.store.addNifiCert(`${ids[0]} (own)`, null, { ...pre, sealed: h.box!.seal(JSON.stringify({ keystore: Buffer.from("another keystore").toString("base64") })) }, admin);
+  const ok = await h.takeover.confirm(draft.id, admin, Object.fromEntries(ids.map((id) => [id, { host: true }])));
+  assert.equal(ok.draft.state, "confirmed");
+  assert.deepEqual(ok.unbound, []);
+  assert.deepEqual(ok.saved.map((s) => s.service).sort(), [...ids].sort());
+  const entries = h.store.nifiCerts().filter((c) => c.ownService);
+  assert.deepEqual(entries.map((c) => [c.ownService, c.name]).sort(), ids.map((id) => [id, id === ids[0] ? `${id} (own 2)` : `${id} (own)`]).sort());
+  for (const s of ok.saved) assert.ok(h.store.serviceCertBindings().some((b) => b.service === s.service && b.cert === s.cert && b.version === s.version), `${s.service} bound`);
+  h.store.close();
+
+  // A library version that is the host's keystore: bound, nothing new saved.
+  const known = harness({ stores: true });
+  const kd = known.takeover.createDraft(admin).draft;
+  const kok = await known.takeover.confirm(kd.id, admin, Object.fromEntries(kd.items.map((i) => [i.id, { host: true }])));
+  assert.deepEqual([kok.saved, known.store.nifiCerts().length], [[], 1]);
+  assert.ok(known.store.serviceCertBindings().every((b) => b.cert === known.lib!.cert));
+  known.store.close();
+});
+
+test("2026-11-29: an expired certificate on the host is kept too", async () => {
+  // The toolkit certificate is valid for 825 days from 2026: in 2040 it has long expired.
+  const h = harness({ stores: true, noLib: true, now: new Date("2040-01-01T00:00:00Z") });
+  const { draft } = h.takeover.createDraft(admin);
+  const ok = await h.takeover.confirm(draft.id, admin, Object.fromEntries(draft.items.map((i) => [i.id, { host: true }])));
+  assert.equal(ok.draft.state, "confirmed");
+  const v = h.store.nifiCert(ok.saved[0]!.cert)!.versions[0]!;
+  assert.ok(new Date(v.notAfter) < new Date("2040-01-01T00:00:00Z"), "expired");
+  assert.equal(h.store.serviceCertBindings().length, ok.registered.length);
+  h.store.close();
+});
+
+test("2026-11-29: the host choice keeps the rules: a wrong library version is 409, no choice is 400, a store that does not open is 409", async () => {
+  const wrong = harness({ stores: true, keystore: Buffer.from("some other keystore") });
+  const d = wrong.takeover.createDraft(admin).draft;
+  await assert.rejects(wrong.takeover.confirm(d.id, admin), (e: TakeoverError) => e.status === 409 && e.code === "confirm/read" && /is not corp-nifi v1 .*choose the certificate on the host/.test(e.details.join()));
+  // The same keystore chosen as the host's: it does not open, so it cannot be kept; the reason says to upload it.
+  await assert.rejects(wrong.takeover.confirm(d.id, admin, Object.fromEntries(d.items.map((i) => [i.id, { host: true }]))), (e: TakeoverError) => e.status === 409 && e.code === "confirm/host-cert" && /upload its keystore/.test(e.details.join()));
+  const none = (e: TakeoverError) => e.status === 400 && e.code === "confirm/certs";
+  await assert.rejects(wrong.takeover.confirm(d.id, admin, {}), none, "no choice");
+  await assert.rejects(wrong.takeover.confirm(d.id, admin, Object.fromEntries(d.items.map((i) => [i.id, { host: false }]))), none, "host is true or absent");
+  await assert.rejects(wrong.takeover.confirm(d.id, admin, Object.fromEntries(d.items.map((i) => [i.id, { host: true, cert: wrong.lib!.cert, version: 1 }]))), none, "not both");
+  assert.deepEqual([wrong.store.serviceDraft(d.id)!.state, wrong.store.clusters().length, wrong.store.standalones().length, wrong.store.nifiCerts().length], ["open", 0, 0, 1]);
+  wrong.store.close();
+});
+
+test("2026-11-29: a cluster whose nodes have different keystores is registered as using its own certificates, unbound", async () => {
+  let nodes: string[] = [];
+  const h = harness({ stores: true, noLib: true, keystore: (dir) => nodes.includes(dir) ? Buffer.from(`keystore of ${dir}`) : certFile("keystore.jks") });
+  const { draft } = h.takeover.createDraft(admin);
+  const cluster = draft.items.find((i) => i.kind === "cluster")!;
+  nodes = cluster.kind === "cluster" ? cluster.nodes.map((n) => n.installDir) : [];
+  assert.ok(nodes.length > 1 && new Set(nodes).size === nodes.length);
+  const seen = await h.takeover.hostCerts(draft.id, admin);
+  assert.equal(seen.items[cluster.id]!.state, "differ");
+  const ok = await h.takeover.confirm(draft.id, admin, Object.fromEntries(draft.items.map((i) => [i.id, { host: true }])));
+  assert.deepEqual(ok.unbound, [cluster.id]);
+  assert.deepEqual(h.store.serviceCertOwnMarks().map((m) => [m.service, m.sha256]), [[cluster.id, null]]);
+  assert.ok(!ok.saved.some((s) => s.service === cluster.id));
+  h.store.close();
 });
 
 test("the AI review is optional: without OMA it is refused, with OMA it explains on top of the rules", async () => {

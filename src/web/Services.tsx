@@ -57,7 +57,7 @@ function NifiPolicies() {
   return (
     <details className="card">
       <summary>Before the takeover: the NiFi certificate and its policies (done by operations)</summary>
-      <p className="muted small">Each NiFi server's service executor calls its local NiFi with the certificate chosen for the service from the certificate library (Services &gt; Certificates): the NiFi's own certificate, the one in its keystore. Upload it there first and choose it below for each item: <strong>until a certificate is chosen, the service executor cannot connect to that NiFi</strong> (no nodes, queues, bulletins, trace or rolling changes).</p>
+      <p className="muted small">Each NiFi server's service executor calls its local NiFi with the certificate chosen for the service from the certificate library (Services &gt; Certificates): the NiFi's own certificate, the one in its keystore. Choose it below for each item, the one on the host (kept as it is, saved to the library on confirming) or one uploaded there: <strong>until a certificate is chosen, the service executor cannot connect to that NiFi</strong> (no nodes, queues, bulletins, trace or rolling changes).</p>
       <p className="muted small">In NiFi, give the certificate's DN these policies (on a cluster once, any node passes it on; the cluster's nodes usually exist as users already). <strong>On a standalone NiFi, first add the DN as a user</strong> (Users). NiFi matches the DN as written: copy it from the draft below, <span className="mono">CN=S2S,OU=NIFI</span> and <span className="mono">CN=S2S, OU=NIFI</span> are two different users. Content is never read; to stop one executor, revoke its executor token, not the policies (the nodes share them).</p>
       <table>
         <thead><tr><th>Resource</th><th>Policy in the NiFi UI</th><th>For</th></tr></thead>
@@ -194,9 +194,21 @@ function DraftPanel({ id, isAdmin, onClose, onConfirmed }: { id: string; isAdmin
   // S40: the certificate library and the version chosen for each item ("cert#version").
   const [library, setLibrary] = useState<api.CertLibrary | null | undefined>();
   const [certs, setCerts] = useState<Record<string, string>>({});
+  // 2026-11-29: the certificate on each item's hosts ("host" in certs keeps it as it is); null: it could not be read.
+  const [hostCerts, setHostCerts] = useState<Awaited<ReturnType<typeof api.draftHostCerts>> | null | undefined>();
+  const [hostProblem, setHostProblem] = useState<Problem | undefined>();
   const load = useCallback(() => { api.serviceDraft(id).then(setD, (e) => setProblem(problemOf(e))); }, [id]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (isAdmin) api.nifiCerts().then(setLibrary, () => setLibrary(null)); }, [isAdmin]);
+  const open = isAdmin && d?.state === "open";
+  useEffect(() => {
+    if (!open) return;
+    api.draftHostCerts(id).then((h) => {
+      setHostCerts(h);
+      // The library version that is the host's keystore is chosen; without one, the certificate on the host.
+      setCerts((was) => ({ ...Object.fromEntries(Object.entries(h.items).flatMap(([item, c]) => c.state === "ok" ? [[item, c.matches[0] ? `${c.matches[0].cert}#${c.matches[0].version}` : "host"]] : c.state === "differ" ? [[item, "host"]] : [])), ...was }));
+    }, (e) => { setHostCerts(null); setHostProblem(problemOf(e)); });
+  }, [id, open]);
   // While the AI review runs, look again.
   useEffect(() => {
     if (d?.review?.state !== "running") return;
@@ -211,12 +223,13 @@ function DraftPanel({ id, isAdmin, onClose, onConfirmed }: { id: string; isAdmin
   const editable = isAdmin && d.state === "open";
   const errors = d.items.flatMap((i) => (i.findings ?? []) as Finding[]).filter((f) => f.severity === "error").length;
   const unchosen = d.items.filter((i) => !certs[i.id]).map((i) => i.id);
+  const mismatched = d.items.filter((i) => mismatchOf(hostCerts, i.id, certs[i.id])).map((i) => i.id);
   const confirm = async () => {
     const what = d.items.map((i) => `${i.kind === "cluster" ? "cluster" : "standalone"} ${i.id}`).join(", ");
     const question = `Confirm draft ${d.id}? It registers ${what}. Each installation's configuration files are read on its host and kept as revision 1; nothing on the hosts changes.${errors ? ` The draft still has ${errors} error finding(s).` : ""}`;
     if (!(await ask(question, { confirm: "Confirm takeover" }))) return;
     setProblem(undefined); setBusy("confirm");
-    const chosen = Object.fromEntries(Object.entries(certs).map(([item, ref]) => { const [cert, version] = ref.split("#"); return [item, { cert: cert!, version: Number(version) }]; }));
+    const chosen = Object.fromEntries(Object.entries(certs).map(([item, ref]) => { if (ref === "host") return [item, { host: true as const }]; const [cert, version] = ref.split("#"); return [item, { cert: cert!, version: Number(version) }]; }));
     api.confirmDraft(d.id, chosen).then(() => onConfirmed(), (e) => { setProblem(problemOf(e)); load(); }).finally(() => setBusy(""));
   };
   const discard = async () => {
@@ -244,7 +257,8 @@ function DraftPanel({ id, isAdmin, onClose, onConfirmed }: { id: string; isAdmin
         <button className="link" onClick={onClose}>Close</button>
       </div>
       {d.items.map((item) => <DraftItemCard key={item.id} item={item} editable={editable} busy={Boolean(busy)} onRemove={() => remove(item.id)} onSave={(next, note) => rename(item, next, note)}
-        cert={editable ? <CertChoice library={library} value={certs[item.id] ?? ""} onChange={(v) => setCerts((was) => ({ ...was, [item.id]: v }))} /> : undefined} />)}
+        cert={editable ? <CertChoice library={library} service={item.id} host={hostCerts === undefined ? undefined : hostCerts?.items[item.id] ?? null} keystores={hostCerts?.keystores ?? {}} value={certs[item.id] ?? ""} onChange={(v) => setCerts((was) => ({ ...was, [item.id]: v }))} /> : undefined} />)}
+      {editable && hostProblem && <><p className="muted small">The certificates on the hosts could not be read: choose one from the library.</p><ProblemLine problem={hostProblem} /></>}
       {!d.items.length && <p className="muted">The draft has no items.</p>}
       {d.review && <div>
         <h3>AI review <span className={`badge ${d.review.state === "done" ? "ok" : d.review.state === "failed" ? "bad" : "info"}`}>{d.review.state}</span></h3>
@@ -253,7 +267,7 @@ function DraftPanel({ id, isAdmin, onClose, onConfirmed }: { id: string; isAdmin
       </div>}
       <ProblemLine problem={problem} />
       {editable && <div className="row">
-        <button className="primary" onClick={confirm} disabled={Boolean(busy) || !d.items.length || unchosen.length > 0} title={unchosen.length ? `Choose a certificate for ${unchosen.join(", ")} first` : undefined}>{busy === "confirm" ? "Reading the files…" : "Confirm takeover"}</button>
+        <button className="primary" onClick={confirm} disabled={Boolean(busy) || !d.items.length || unchosen.length > 0 || mismatched.length > 0} title={unchosen.length ? `Choose a certificate for ${unchosen.join(", ")} first` : mismatched.length ? `The certificate chosen for ${mismatched.join(", ")} is not the one on the host` : undefined}>{busy === "confirm" ? "Reading the files…" : "Confirm takeover"}</button>
         <button onClick={() => act("assess", () => api.reassessDraft(d.id))} disabled={Boolean(busy)}>Assess again</button>
         <button onClick={() => act("review", () => api.reviewDraft(d.id))} disabled={Boolean(busy) || d.review?.state === "running"} title="Optional: needs OMA">Ask the AI to explain</button>
         <button className="link danger" onClick={discard} disabled={Boolean(busy)}>Discard draft</button>
@@ -264,12 +278,26 @@ function DraftPanel({ id, isAdmin, onClose, onConfirmed }: { id: string; isAdmin
 
 // S40: the step of the draft that says which library certificate the service executor connects with, and the DN to
 // give the policies to, as the certificate has it.
-function CertChoice({ library, value, onChange }: { library: api.CertLibrary | null | undefined; value: string; onChange: (v: string) => void }) {
+/** The library version chosen for an item whose keystore on the host is another file (confirming refuses it). */
+function mismatchOf(h: { items: Record<string, api.HostCert>; keystores: Record<string, string | null> } | null | undefined, item: string, ref: string | undefined) {
+  const c = h?.items[item];
+  const want = ref && ref !== "host" ? h?.keystores[ref] : undefined;
+  return c?.state === "ok" && want && want !== c.sha256 ? { host: c.sha256, want } : undefined;
+}
+
+// 2026-11-29: or the certificate on the host, kept as it is and saved to the library as the service's own on confirming.
+function CertChoice({ library, service, host, keystores, value, onChange }: { library: api.CertLibrary | null | undefined; service: string; host: api.HostCert | null | undefined; keystores: Record<string, string | null>; value: string; onChange: (v: string) => void }) {
   const [copied, setCopied] = useState<boolean | undefined>();
   if (library === undefined) return <p className="muted">Loading the certificate library…</p>;
   if (library === null) return <p className="error">The certificate library cannot be read: the service executor cannot connect to this NiFi until a certificate is chosen.</p>;
-  const options = library.certs.flatMap((c) => c.versions.map((v) => ({ ref: `${c.id}#${v.version}`, label: `${c.name} v${v.version} · ${v.subject} · until ${v.notAfter.slice(0, 10)}`, subject: v.subject })));
+  const versions = library.certs.flatMap((c) => c.versions.map((v) => ({ ref: `${c.id}#${v.version}`, name: c.name, version: v.version, label: `${c.name} v${v.version} · ${v.subject} · until ${v.notAfter.slice(0, 10)}`, subject: v.subject })));
+  // The host's option only when no library version is its keystore (that version is chosen instead).
+  const hostOption = host?.state === "ok" && !host.matches.length ? { ref: "host", label: `The certificate on the host (${host.subject} · until ${host.notAfter.slice(0, 10)})`, subject: host.subject }
+    : host?.state === "differ" ? { ref: "host", label: "The certificates on the hosts (the nodes have different keystores)", subject: "" } : undefined;
+  const options = [...(hostOption ? [hostOption] : []), ...versions];
   const chosen = options.find((o) => o.ref === value);
+  const wrong = mismatchOf(host ? { items: { [service]: host }, keystores } : undefined, service, value);
+  const wrongVersion = wrong && versions.find((v) => v.ref === value);
   return (
     <div>
       <div className="row">
@@ -279,9 +307,14 @@ function CertChoice({ library, value, onChange }: { library: api.CertLibrary | n
           {options.map((o) => <option key={o.ref} value={o.ref}>{o.label}</option>)}
         </select>
       </div>
+      {host === undefined && <p className="muted small">Reading the certificate on the host…</p>}
+      {host?.state === "unreadable" && <p className="muted small">The certificate on the host cannot be kept as it is: {host.message}.</p>}
       {!options.length && <p className="muted small">Upload the NiFi's keystore, truststore and config.json under Services &gt; Certificates first.</p>}
       {!chosen && options.length > 0 && <p className="muted small">Until a certificate is chosen, the service executor cannot connect to this NiFi.</p>}
-      {chosen && <p className="small">Give this DN the policies above in NiFi (on a standalone NiFi add it as a user first): <code className="mono">{chosen.subject}</code>{" "}
+      {wrong && wrongVersion && <p className="error small">The keystore on the host (sha256 {wrong.host.slice(0, 12)}) is not {wrongVersion.name} v{wrongVersion.version} (sha256 {wrong.want.slice(0, 12)}). A takeover keeps what runs: choose the certificate on the host, then replace it on the Certificates page after the takeover.</p>}
+      {value === "host" && host?.state === "ok" && <p className="small">Kept as it is. On confirm the Deployer saves the keystore, truststore and passwords it read from the host to the library as <span className="mono">{service} (own)</span>, used by this service only, and binds it. Nothing changes on the host.</p>}
+      {value === "host" && host?.state === "differ" && <p className="small">Kept as they are. The nodes have {host.shas.length} different keystores, so no one certificate is bound: the service is registered as using its own certificates, and its executor cannot call its NiFi until one certificate is put on every node (Certificates page). Nothing changes on the hosts.</p>}
+      {chosen && chosen.subject && !wrong && <p className="small">Give this DN the policies above in NiFi (on a standalone NiFi add it as a user first): <code className="mono">{chosen.subject}</code>{" "}
         <button type="button" className="link" onClick={() => { void copyText(chosen.subject).then(setCopied); }}>Copy</button>
         {copied === true && <span className="muted"> copied</span>}{copied === false && <span className="error"> not copied: select it by hand</span>}</p>}
     </div>

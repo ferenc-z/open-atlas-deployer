@@ -3,6 +3,14 @@
 A tag `v<version>` publishes the image and the GitHub release (`.github/workflows/release.yml`); the release notes are
 the section of this file under `## <version>`. A version with a `-` (such as `0.1.0-rc.1`) is a pre-release.
 
+## 0.3.0-rc.19
+
+- Taking over a NiFi whose certificate is in no library version: the draft's Certificate list offers the certificate on
+  the host (chosen by default; a library version that is the host's keystore is still chosen instead). On confirm
+  (`certs: {<item>: {host: true}}`) the keystore, truststore and passwords read from the host are saved to the library
+  as `<service> (own)` and bound; nothing changes on the host, an expired certificate is kept too. A cluster whose
+  nodes have different keystores is registered unbound, as using its own certificates.
+
 ## 0.3.0-rc.18
 
 - Certificate change that cannot roll: a cluster change whose keystore or truststore changes is planned as a whole-cluster

@@ -1757,7 +1757,7 @@ export class Store {
 
   /** A new entry (a name, or one service's own certificate) with its first version. */
   addNifiCert(name: string, ownService: string | null, v: NewCertVersion, actor: Actor): { cert: string; version: number } {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/.test(name)) throw new StoreError("cert/name", "The name is 1 to 64 letters, digits, spaces, dots, dashes or underscores.");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._ ()-]{0,63}$/.test(name)) throw new StoreError("cert/name", "The name is 1 to 64 letters, digits, spaces, dots, dashes, underscores or parentheses.");
     if (this.db.prepare("SELECT 1 FROM nifi_certs WHERE name = ?").get(name)) throw new StoreError("cert/name-taken", `A certificate named ${name} exists: upload to it as a new version.`);
     const id = `nc_${randomBytes(5).toString("hex")}`, at = this.now().toISOString();
     this.db.exec("BEGIN IMMEDIATE");
