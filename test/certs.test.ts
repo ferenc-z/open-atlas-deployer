@@ -166,8 +166,11 @@ test("check: expired, and not yet valid", () => {
 test("check: the new truststore does not trust the certificate in use", () => {
   const inUse = parseKeystore(AES, "PKCS12", P12_PASS).chainPem;
   const r = checkForService(toolkit(), { hosts: HOSTS, current: inUse, now: new Date() });
-  assert.equal(r.ok, false);
-  assert.equal(item(r, "trusts-current")!.ok, false);
+  // Not a refusal any more: a cluster changes with the whole cluster stopped, a standalone instance has no peers.
+  assert.equal(item(r, "trusts-current")!.ok, true);
+  assert.equal(item(r, "trusts-current")!.notice, true);
+  assert.match(item(r, "trusts-current")!.message, /stops the whole cluster/);
+  assert.match(item(checkForService(toolkit(), { hosts: HOSTS, current: inUse, kind: "standalone" }), "trusts-current")!.message, /standalone/);
   assert.equal(item(r, "trusts-new")!.ok, true);
   // Given as DER certificates, the toolkit's own certificate is trusted.
   const der = pemCerts((toolkit().keystore as { certificatePem: string }).certificatePem);

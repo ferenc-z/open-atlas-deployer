@@ -39,6 +39,9 @@ export interface ServiceCheckInput {
   /** The certificate the service uses now: PEM text (leaf first, chain may follow) or DER certificates. None for a
    *  service without TLS yet. */
   current?: string | Buffer[];
+  /** 2026-11-29: a new truststore that does not trust the certificate in use no longer refuses the version: a cluster
+   *  then changes with the whole cluster stopped (configcheck certificateFull), a standalone instance has no peers. */
+  kind?: "standalone" | "cluster";
   now?: Date;
 }
 
@@ -123,7 +126,9 @@ export function checkForService(opened: OpenedUpload, input: ServiceCheckInput):
         ? { code: "trusts-current", ok: false, message: "The certificate in use could not be read." }
         : trusts(anchors, chain)
           ? { code: "trusts-current", ok: true, message: "The new truststore also trusts the certificate in use, so old and new nodes can talk during the rolling restart." }
-          : { code: "trusts-current", ok: false, message: "The new truststore does not trust the certificate in use; old and new nodes could not talk during the rolling restart." });
+          : { code: "trusts-current", ok: true, notice: true, message: input.kind === "standalone"
+            ? "The new truststore does not trust the certificate in use; a standalone instance has no other nodes, so this does not matter."
+            : "The new truststore does not trust the certificate in use: the change stops the whole cluster and starts it again instead of a rolling restart." });
     }
   }
   return { ok: items.every((i) => i.ok), items };

@@ -896,8 +896,8 @@ export function createApp({ config, store, sessions, observer, deployments, vers
       return addressesAfter(store.serviceConfig(id)?.body, kind, box, nodes);
     };
     return [
-      ...store.standalones().map((x) => ({ id: x.id, hosts: after(x.id, "standalone", [{ key: installKey(x.member), now: hostOf(x.member, x.webUrl) }]) })),
-      ...store.clusters().map((x) => ({ id: x.id, hosts: [...new Set(after(x.id, "cluster", x.nodes.map((n) => ({ key: installKey(n), now: hostOf(n, x.webUrl) }))))] })),
+      ...store.standalones().map((x) => ({ id: x.id, kind: "standalone" as const, hosts: after(x.id, "standalone", [{ key: installKey(x.member), now: hostOf(x.member, x.webUrl) }]) })),
+      ...store.clusters().map((x) => ({ id: x.id, kind: "cluster" as const, hosts: [...new Set(after(x.id, "cluster", x.nodes.map((n) => ({ key: installKey(n), now: hostOf(n, x.webUrl) }))))] })),
     ];
   };
   const certBound = () => new Map(store.serviceCertBindings().map((b) => [b.service, b]));
@@ -950,7 +950,7 @@ export function createApp({ config, store, sessions, observer, deployments, vers
     const services = certTargets().map((t) => {
       const b = bound.get(t.id), sealed = b && store.nifiCertSealed(b.cert, b.version);
       const current = sealed && takeover?.box ? currentPem(sealed, takeover.box) : undefined;
-      return { ...t, bound: b ? { cert: b.cert, version: b.version } : null, ...checkForService(u.upload.opened as OpenedUpload, { hosts: t.hosts, ...(current ? { current } : {}) }) };
+      return { ...t, bound: b ? { cert: b.cert, version: b.version } : null, ...checkForService(u.upload.opened as OpenedUpload, { hosts: t.hosts, kind: t.kind, ...(current ? { current } : {}) }) };
     });
     const k = u.keystore, t = u.truststore;
     return c.json({
@@ -1363,12 +1363,13 @@ export function createApp({ config, store, sessions, observer, deployments, vers
   // the binding follows the keystore each member should have (CertSources.sync, after a change, an adopt, a read).
   // Everything that changes something is for admins; files, passwords and keys never come back.
   type Registered = NonNullable<ReturnType<typeof registeredService>>;
-  const hostsOf = (id: string) => certTargets().find((t) => t.id === id)?.hosts ?? [];
+  const targetOf = (id: string) => certTargets().find((t) => t.id === id);
   const versionCheck = (secret: ReturnType<typeof openVersion>, v: { keystoreType: string; truststoreType: string }, service: string) => {
     const b = store.serviceCertBindings().find((x) => x.service === service);
     const sealed = b && store.nifiCertSealed(b.cert, b.version);
     const current = sealed && takeover?.box ? currentPem(sealed, takeover.box) : undefined;
-    return checkForService(openedVersion(secret, v), { hosts: hostsOf(service), ...(current ? { current } : {}) });
+    const t = targetOf(service);
+    return checkForService(openedVersion(secret, v), { hosts: t?.hosts ?? [], ...(t ? { kind: t.kind } : {}), ...(current ? { current } : {}) });
   };
   /** One draft that puts a library version on a service: refused (CertDraftError) when its check fails or the kept
    *  configuration cannot take it (no stores yet, no TLS). */
