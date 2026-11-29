@@ -60,7 +60,7 @@ function durationSeconds(text: string | undefined): number | null {
 export interface PlanFile extends Omit<FileChange, "name" | "change"> { name: string; change: FileChange["change"]; path: string; baseSha256: string | null; sha256: string; revision: number }
 export interface PlanMember { member: string; host: string; restart: boolean; files: PlanFile[]; stages: Stage[]; differences?: unknown[] }
 export interface ChangePlan {
-  service: string; kind: ChangeKind; revision: number | null; mode: ChangeMode; fullBecause: { file: string; key?: string }[]; restart: boolean;
+  service: string; kind: ChangeKind; revision: number | null; mode: ChangeMode; fullBecause: { file: string; key?: string; why?: string }[]; restart: boolean;
   members: PlanMember[]; order: string; options: ChangeOptions; findings: ConfigFinding[]; blocking: ConfigFinding[];
   executors: { host: string; online: boolean; version: string | null; reason?: string }[];
   empty: boolean; planHash: string;
@@ -293,7 +293,7 @@ export class ServiceChanges {
         });
         const openedTarget = openMembers(target.body.members, box), openedBase = openMembers(base, box);
         for (const m of [...openedTarget, ...openedBase]) waitsOf(m);
-        const checked = checkConfig({ ...context, profile: context.profile, members: openedTarget, base: openedBase });
+        const checked = checkConfig({ ...context, profile: context.profile, members: openedTarget, base: openedBase, now: new Date(this.clock()) });
         found.push(...checked.findings);
         mode = checked.change!.mode;
         fullBecause = checked.change!.fullBecause;
@@ -325,12 +325,12 @@ export class ServiceChanges {
           const targets = off.flatMap((r) => kept(r.revision, key, r.file) ?? []);
           const opened = (records: ConfigFileRecord[]) => openMembers([{ host: m.host, installDir: m.installDir, confDir: confDirOf(m), missing: [], files: records }], box)[0]!;
           const basis: CheckMember = { ...opened([]), files: live.flatMap((f) => (f.bytes && f.sha256 ? [{ name: f.name, sha256: f.sha256, bytes: f.bytes }] : [])) };
-          const change = assessChange({ profile: context.profile, kind: service.kind, members: [opened(targets)], base: [basis] });
+          const change = assessChange({ profile: context.profile, kind: service.kind, members: [opened(targets)], base: [basis], now: new Date(this.clock()) });
           waitsOf(opened(targets));
           waitsOf(basis);
           if (change.mode === "full") {
             mode = "full";
-            for (const f of change.fullBecause) if (!fullBecause.some((x) => x.file === f.file && x.key === f.key)) fullBecause.push(f);
+            for (const f of change.fullBecause) if (!fullBecause.some((x) => x.file === f.file && x.key === f.key && x.why === f.why)) fullBecause.push(f);
           }
           add(key, change.members[0]?.files ?? [], (name) => {
             const row = off.find((r) => r.file === name)!, rec = targets.find((f) => f.name === name);

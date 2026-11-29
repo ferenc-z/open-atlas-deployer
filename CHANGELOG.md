@@ -3,6 +3,19 @@
 A tag `v<version>` publishes the image and the GitHub release (`.github/workflows/release.yml`); the release notes are
 the section of this file under `## <version>`. A version with a `-` (such as `0.1.0-rc.1`) is a pre-release.
 
+## 0.3.0-rc.18
+
+- Certificate change that cannot roll: a cluster change whose keystore or truststore changes is planned as a whole-cluster
+  stop and start when the certificate in use has expired, or old and new certificates do not trust each other; the plan
+  says why ("because the keystore changes and the certificate in use … expired on …"). Once every node's files are
+  written, the service executor connects with the new certificate (the old CA still trusted).
+- The certificate SAN check (library check, the service's Certificates page, certificate drafts) goes by each node's
+  address after the change: `nifi.cluster.node.address`, else `nifi.web.https.host`, from an open draft that changes
+  them, else the newest revision, else the reported address.
+- Executors 0.9.12: the service executor calls NiFi by the host and node address in the nifi.properties on the host,
+  before the ones seen at registration (a node moved from its IP to a host name is called by that name). The deploy
+  executor moves to 0.9.12 with no change of its own.
+
 ## 0.3.0-rc.17
 
 - Executors 0.9.11: the deploy executor moves to 0.9.11 with no change of its own, so both executors go out in

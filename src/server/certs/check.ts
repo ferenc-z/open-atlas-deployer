@@ -64,7 +64,7 @@ function covers(cert: ParsedKeystore["certificate"], host: string): boolean {
 
 /** Whether a store trusting `anchors` accepts `chain` (leaf first): some certificate on the way up from the leaf is an
  *  anchor itself or is signed by one. */
-function trusts(anchors: X509Certificate[], chain: X509Certificate[]): boolean {
+export function trusts(anchors: X509Certificate[], chain: X509Certificate[]): boolean {
   let cur: X509Certificate | undefined = chain[0];
   const seen = new Set<X509Certificate>();
   while (cur && !seen.has(cur)) {

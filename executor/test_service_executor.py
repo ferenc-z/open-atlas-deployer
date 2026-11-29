@@ -937,6 +937,16 @@ class RestTrimTest(unittest.TestCase):
         self.assertEqual(sx.endpoint("0.0.0.0", "nifi1.corp"), ("localhost", "nifi1.corp"), "bound everywhere: localhost, checked against the node's name")
         self.assertEqual(sx.endpoint("", None), ("localhost", "localhost"))
 
+    def test_the_names_in_the_file_on_the_host_come_before_the_registered_ones(self):
+        # 0.9.12: a change moved the node from its IP to a host name (and a certificate made for that name).
+        w = {"https": {"host": "10.0.0.5", "port": 8443}, "nodeAddress": "10.0.0.5"}
+        props = {"nifi.web.https.host": "edge1.corp", "nifi.cluster.node.address": "edge1.corp"}
+        self.assertEqual(sx.nifi_target(w, props), ("edge1.corp", "edge1.corp", 8443))
+        self.assertEqual(sx.nifi_target(w, {**props, "nifi.web.https.host": "0.0.0.0"}), ("localhost", "edge1.corp", 8443), "bound everywhere: the node address in the file")
+        self.assertEqual(sx.nifi_target(w, {}), ("10.0.0.5", "10.0.0.5", 8443), "the file names none: the registered ones")
+        self.assertEqual(sx.nifi_target({"https": {"host": "", "port": 8443}, "nodeAddress": "10.0.0.5"}, {}), ("localhost", "10.0.0.5", 8443))
+        self.assertIsNone(sx.nifi_target({"https": {"host": "edge1.corp", "port": None}}, {}))
+
     def test_the_tls_context_trusts_only_the_bundle_and_leaves_no_key_file(self):
         openssl = shutil.which("openssl")
         if not openssl:

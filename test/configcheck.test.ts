@@ -383,3 +383,60 @@ test("a store whose file name says one format and whose content is the other get
   const ok = member("n", { "nifi.properties": props("nifi.security.keystore=./conf/keystore.p12", "nifi.security.truststore=./conf/truststore.jks"), keystore: p12, truststore: jks });
   assert.equal(one(checkConfig(input({ kind: "standalone", members: [ok] })), "config/store-name-format").length, 0);
 });
+
+// 2026-11-29: a certificate change that cannot roll goes to the whole cluster.
+const CERT = (dir: string, name: string) => readFileSync(new URL(`../testdata/certs/${dir}/${name}`, import.meta.url));
+const TK_CONFIG = JSON.parse(CERT("toolkit-client", "config.json").toString("utf8")) as { keyStorePassword: string; keyPassword?: string; trustStorePassword: string };
+const P12_PASS = CERT("openssl", "pass.txt").toString("utf8").trim();
+type Stores = { keystore: Buffer; truststore: Buffer; type: string; ks: string; key: string; ts: string };
+const TOOLKIT: Stores = { keystore: CERT("toolkit-client", "keystore.jks"), truststore: CERT("toolkit-client", "truststore.jks"), type: "JKS", ks: TK_CONFIG.keyStorePassword, key: TK_CONFIG.keyPassword ?? TK_CONFIG.keyStorePassword, ts: TK_CONFIG.trustStorePassword };
+// The same certificate (CN=web, 2026-11-27 to 2036-11-24) in two encodings: the truststore of each trusts it.
+const AES: Stores = { keystore: CERT("openssl", "aes.p12"), truststore: CERT("openssl", "aes.p12"), type: "PKCS12", ks: P12_PASS, key: P12_PASS, ts: P12_PASS };
+const DES: Stores = { ...AES, keystore: CERT("openssl", "des.p12"), truststore: CERT("openssl", "des.p12") };
+const withStores = (m: CheckMember, s: Stores): CheckMember => {
+  const e = editNifi(m, { key: "nifi.security.keystoreType", value: s.type }, { key: "nifi.security.keystorePasswd", value: s.ks }, { key: "nifi.security.keyPasswd", value: s.key },
+    { key: "nifi.security.truststoreType", value: s.type }, { key: "nifi.security.truststorePasswd", value: s.ts });
+  const file = (name: string, bytes: Buffer) => ({ name, bytes, sha256: createHash("sha256").update(bytes).digest("hex") });
+  return { ...e, files: [...e.files.filter((f) => f.name !== "keystore" && f.name !== "truststore"), file("keystore", s.keystore), file("truststore", s.truststore)] };
+};
+
+test("a certificate change: the certificate in use expired, the whole cluster stops and starts", () => {
+  const base = sampleCluster().map((m) => withStores(m, AES));
+  const members = base.map((m) => withStores(m, DES));
+  const valid = checkConfig(input({ base, members, now: new Date("2030-01-01T00:00:00Z") }));
+  assert.equal(valid.change!.mode, "rolling", "old and new trust each other and the one in use is valid: node by node");
+  assert.deepEqual(valid.change!.fullBecause, []);
+  assert.equal(codes(valid).includes("config/not-rolling-safe"), false);
+  const expired = checkConfig(input({ base, members, now: new Date("2037-01-01T00:00:00Z") }));
+  assert.equal(expired.change!.mode, "full");
+  assert.equal(expired.change!.fullBecause.length, 1);
+  const why = expired.change!.fullBecause[0]!;
+  assert.equal(why.file, "keystore");
+  assert.equal(why.key, undefined);
+  assert.match(why.why!, /^the certificate in use \(CN=web, OU=NIFI\) expired on 2036-11-24T07:20:31\.000Z/);
+  const safe = one(expired, "config/not-rolling-safe");
+  assert.equal(safe.length, 1);
+  assert.match(safe[0]!.message, /^The keystore changes, and the certificate in use .* expired .*The whole change stops and starts the whole cluster\.$/);
+  // A standalone has no such choice.
+  assert.equal(assessChange({ profile: TWO, kind: "standalone", base: base.slice(0, 1), members: members.slice(0, 1), now: new Date("2037-01-01T00:00:00Z") }).mode, "rolling");
+});
+
+test("a certificate change: old and new not trusting each other, the whole cluster; stores unchanged, or not opening, say nothing", () => {
+  const base = sampleCluster().map((m) => withStores(m, TOOLKIT));
+  const now = new Date("2027-06-01T00:00:00Z");
+  const r = assessChange({ profile: TWO, kind: "cluster", base, members: base.map((m) => withStores(m, AES)), now });
+  assert.equal(r.mode, "full");
+  assert.deepEqual(r.fullBecause.map((f) => [f.file, f.why!.split(":")[0]]), [
+    ["truststore", "the new truststore does not trust the certificate in use"],
+    ["keystore", "the truststore in use does not trust the new certificate"],
+  ]);
+  // Only one node moved so far: it still has to talk with the other.
+  const half = assessChange({ profile: TWO, kind: "cluster", base, members: [withStores(base[0]!, AES), base[1]!], now });
+  assert.equal(half.mode, "full");
+  // Nothing about the stores changes: an ordinary key stays rolling.
+  assert.equal(assessChange({ profile: TWO, kind: "cluster", base, members: base.map((m) => editNifi(m, { key: "nifi.ui.banner.text", value: "x" })), now }).mode, "rolling");
+  // Wrong passwords: the stores cannot be opened, so they cannot tell; it stays as the keys decide.
+  const blind = base.map((m) => editNifi(withStores(m, AES), { key: "nifi.security.keystorePasswd", value: "wrong" }, { key: "nifi.security.keyPasswd", value: "wrong" }, { key: "nifi.security.truststorePasswd", value: "wrong" }));
+  const unknown = assessChange({ profile: TWO, kind: "cluster", base: base.map((m) => editNifi(m, { key: "nifi.security.truststorePasswd", value: "wrong" })), members: blind, now });
+  assert.equal(unknown.mode, "rolling");
+});

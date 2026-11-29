@@ -7,6 +7,9 @@
 // stops, on an error this change introduced (blockingFindings). No finding holds a secret: values are compared here on
 // the server and secret ones reach the output as labels only. Values are compared as written, escapes kept.
 
+import { X509Certificate } from "node:crypto";
+import { trusts } from "../certs/check.ts";
+import { parseKeystore, parseTruststore, type ParsedKeystore, type ParsedTruststore, type StoreType } from "../certs/keystore.ts";
 import type { SecretBox } from "../secretbox.ts";
 import { portConflicts, portsTaken, type Finding, type RegisteredMember } from "./assess.ts";
 import { openFile, type ConfigMember, type ServiceConfigBody } from "./config.ts";
@@ -29,8 +32,9 @@ export interface MemberChange { member: string; files: FileChange[] }
 export interface ChangeAssessment {
   /** A standalone has no such choice and is always "rolling" here; its own flow does not look at this. */
   mode: ChangeMode;
-  /** What makes it full; a change of a file that cannot be opened has no key. */
-  fullBecause: { file: string; key?: string }[];
+  /** What makes it full; a change of a file that cannot be opened has no key. why: a reason that is not a key, in words
+   *  that follow "because" (a certificate change that cannot roll, certificateFull). */
+  fullBecause: { file: string; key?: string; why?: string }[];
   restart: boolean;
   /** Only members and files that change, in the order given. */
   members: MemberChange[];
@@ -52,6 +56,8 @@ export interface CheckInput {
   heapMaxPct?: number;
   /** P15: by member (installation), how many encrypted values (enc{…}) its flow holds, from its latest sample; absent: not known. */
   encrypted?: Record<string, number | null | undefined>;
+  /** When the change would run (a plan: now), for whether the certificate in use has expired (default: now). */
+  now?: Date;
 }
 
 const HEAP_MAX_PCT = 80;
@@ -304,9 +310,70 @@ function fileChange(profile: ServiceProfile, before: CheckFile | undefined, afte
   return { name, change, restart: true, reasons: [`${name} ${change === "added" ? "is new" : change === "removed" ? "is gone" : "changed"}: needs a restart.`], keys };
 }
 
+/** A member's keystore and truststore, opened with what its nifi.properties says (null: not there, or it does not open:
+ *  no password kept, a protected one, an unsupported format). */
+function storesOf(m: CheckMember | undefined): { keystore: ParsedKeystore | null; truststore: ParsedTruststore | null } {
+  const props = m && fileOf(m, "nifi.properties")?.bytes;
+  const have = props ? effectiveProperties(props) : new Map<string, { value: string }>();
+  const v = (key: string) => have.get(key)?.value ?? "";
+  const format = (bytes: Buffer, type: string): StoreType => contentFormat(bytes) ?? (/pkcs12/i.test(type) ? "PKCS12" : "JKS");
+  const open = <T>(name: string, f: (bytes: Buffer) => T): T | null => {
+    const bytes = m && fileOf(m, name)?.bytes;
+    if (!bytes) return null;
+    try { return f(bytes); } catch { return null; }
+  };
+  return {
+    keystore: open("keystore", (b) => parseKeystore(b, format(b, v("nifi.security.keystoreType")), v("nifi.security.keystorePasswd"), v("nifi.security.keyPasswd") || v("nifi.security.keystorePasswd"))),
+    truststore: open("truststore", (b) => parseTruststore(b, format(b, v("nifi.security.truststoreType")), v("nifi.security.truststorePasswd"))),
+  };
+}
+
+/**
+ * A certificate change that cannot roll (2026-11-29). In a rolling change the nodes with the new stores and those with the
+ * old ones share the cluster, and the service executor takes each node out through NiFi's REST API with the certificate in
+ * use. Neither works when the certificate in use has expired (at `now`), when a new truststore does not trust the
+ * certificate of another node in use, or when a truststore in use does not trust a new certificate: then the whole
+ * cluster stops and starts. Only when some member's keystore or truststore changes; a store that does not open says
+ * nothing (it stays as it was decided before: by its keys).
+ */
+function certificateFull(members: CheckMember[], base: Map<string, CheckMember>, now: Date): { file: string; why: string }[] {
+  const changing = members.filter((m) => {
+    const was = base.get(installKey(m));
+    return ["keystore", "truststore"].some((name) => fileOf(m, name)?.sha256 !== (was && fileOf(was, name))?.sha256);
+  });
+  if (!changing.length) return [];
+  const out: { file: string; why: string }[] = [];
+  const add = (file: string, why: string) => { if (!out.some((x) => x.why === why)) out.push({ file, why }); };
+  const chainOf = (k: ParsedKeystore | null) => {
+    try { return k ? k.chain.map((c) => new X509Certificate(c.pem)) : null; } catch { return null; }
+  };
+  const anchorsOf = (t: ParsedTruststore | null) => {
+    try { return t ? t.certificates.map((c) => new X509Certificate(c.pem)) : null; } catch { return null; }
+  };
+  const before = members.map((m) => ({ key: installKey(m), ...storesOf(base.get(installKey(m)) ?? m) }));
+  const after = changing.map((m) => ({ key: installKey(m), ...storesOf(m) }));
+  for (const m of after) {
+    const was = before.find((b) => b.key === m.key)?.keystore;
+    if (was && Date.parse(was.certificate.notAfter) <= now.getTime()) {
+      add("keystore", `the certificate in use (${was.certificate.subject}) expired on ${was.certificate.notAfter}: NiFi cannot be reached with it to take the nodes out one by one`);
+    }
+  }
+  // Every new node must talk with every other node still on its old stores, both ways.
+  for (const n of after) {
+    const newChain = chainOf(n.keystore), newAnchors = anchorsOf(n.truststore);
+    for (const o of before.filter((b) => b.key !== n.key)) {
+      const oldChain = chainOf(o.keystore), oldAnchors = anchorsOf(o.truststore);
+      if (newAnchors && oldChain && !trusts(newAnchors, oldChain)) add("truststore", "the new truststore does not trust the certificate in use: nodes with the old and the new certificate cannot talk to each other");
+      if (oldAnchors && newChain && !trusts(oldAnchors, newChain)) add("keystore", "the truststore in use does not trust the new certificate: nodes with the old and the new certificate cannot talk to each other");
+    }
+  }
+  return out;
+}
+
 /** What going from base to members means: per member the files that change, whether to restart, and rolling or full (S31):
- *  any member changing any key that cannot roll makes the whole change full, ordinary keys with it. */
-export function assessChange(input: Pick<CheckInput, "profile" | "kind" | "members"> & { base: CheckMember[] }): ChangeAssessment {
+ *  any member changing any key that cannot roll makes the whole change full, ordinary keys with it; so does a certificate
+ *  change that cannot roll (certificateFull). */
+export function assessChange(input: Pick<CheckInput, "profile" | "kind" | "members" | "now"> & { base: CheckMember[] }): ChangeAssessment {
   const base = new Map(input.base.map((m) => [installKey(m), m]));
   const full: ChangeAssessment["fullBecause"] = [];
   const members: MemberChange[] = [];
@@ -317,6 +384,7 @@ export function assessChange(input: Pick<CheckInput, "profile" | "kind" | "membe
     if (files.length) members.push({ member: installKey(m), files });
   }
   const cluster = input.kind === "cluster";
+  if (cluster) full.push(...certificateFull(input.members, base, input.now ?? new Date()));
   return { mode: cluster && full.length ? "full" : "rolling", fullBecause: cluster ? full : [], restart: members.some((m) => m.files.some((f) => f.restart)), members };
 }
 
@@ -350,8 +418,10 @@ function changeFindings(input: CheckInput & { base: CheckMember[] }, change: Cha
     once.add(id);
     return true;
   };
-  for (const { file, key } of change.fullBecause) {
-    out.push({ severity: "warning", code: "config/not-rolling-safe", file, ...(key ? { key } : {}), message: key
+  for (const { file, key, why } of change.fullBecause) {
+    out.push({ severity: "warning", code: "config/not-rolling-safe", file, ...(key ? { key } : {}), message: why
+      ? `The ${file} changes, and ${why}. The whole change stops and starts the whole cluster.`
+      : key
       ? `${key} (${file}) cannot change node by node: nodes with the old and the new value cannot share a cluster. The whole change stops and starts the whole cluster.`
       : `${file} cannot be compared, so it may hold a key that cannot change node by node: the whole change stops and starts the whole cluster.` });
   }

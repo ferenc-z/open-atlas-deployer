@@ -34,11 +34,11 @@ import { currentPem, readUpload, sealVersion, UPLOAD_FILE_MAX, UPLOAD_FILES_MAX,
 import { StoreError, type Actor, type ServiceConfigDraft, type Store } from "./store.ts";
 import { sealFile, STORE_FILES, withoutSealed } from "./services/config.ts";
 import { certWarnings } from "./certs/expiry.ts";
-import { CertDraftError, certDraftChanges, CertSources, openedVersion, openVersion, sha256Of } from "./certs/services.ts";
+import { addressesAfter, CertDraftError, certDraftChanges, CertSources, openedVersion, openVersion, sha256Of } from "./certs/services.ts";
 import { layerFile } from "./services/layers.ts";
 import { ConfigDocError } from "./services/configdoc.ts";
 import { redactText } from "./services/redact.ts";
-import { acceptChanges, changeSummary, changeView, fileDiffs, outcomeOf, revealValue, sameFiles, secretSubmitted, xmlSecretChanged, type DraftChange } from "./services/configedit.ts";
+import { acceptChanges, applyChanges, changeSummary, changeView, fileDiffs, outcomeOf, revealValue, sameFiles, secretSubmitted, xmlSecretChanged, type DraftChange } from "./services/configedit.ts";
 import { configView } from "./services/configview.ts";
 import { catalogFor, profile as profileById, profileFor, PROFILES } from "./services/profiles.ts";
 import type { ConfigReviewer } from "./services/configreview.ts";
@@ -874,15 +874,30 @@ export function createApp({ config, store, sessions, observer, deployments, vers
   // password or a key (the sealed blob stays in the store). Upload: multipart, field "file" once per file (config.json and
   // the keystore and truststore it names), "name" for a new entry or "cert" for a new version of one.
   const certTargets = () => {
-    // The name a node answers to: its cluster node address, else the host in the service's web address, else its host id.
+    // The name a node answers to now: its cluster node address, else the host in the service's web address, else its host id.
     const hostOf = (m: { host: string; nodeAddress?: string | null }, webUrl?: string | null) => {
       if (m.nodeAddress) return m.nodeAddress;
       try { if (webUrl) return new URL(webUrl).hostname; } catch { /* not an address */ }
       return m.host;
     };
+    // 2026-11-29: the SAN check goes by the names the nodes will answer to (addressesAfter): those of the newest open
+    // draft that changes one (made again on its own base), else those of the newest revision, else the ones of now.
+    const box = takeover?.box;
+    const after = (id: string, kind: "standalone" | "cluster", nodes: { key: string; now: string }[]) => {
+      if (!box) return nodes.map((n) => n.now);
+      for (const d of store.serviceConfigDrafts(id, "open")) {
+        try {
+          const base = store.serviceConfig(id, d.base);
+          if (!base) continue;
+          const was = addressesAfter(base.body, kind, box, nodes), will = addressesAfter(applyChanges(base.body, kind, d.changes, box).body, kind, box, nodes);
+          if (will.some((h, i) => h !== was[i])) return will;
+        } catch { /* a draft that does not apply any more says nothing */ }
+      }
+      return addressesAfter(store.serviceConfig(id)?.body, kind, box, nodes);
+    };
     return [
-      ...store.standalones().map((x) => ({ id: x.id, hosts: [hostOf(x.member, x.webUrl)] })),
-      ...store.clusters().map((x) => ({ id: x.id, hosts: [...new Set(x.nodes.map((n) => hostOf(n, x.webUrl)))] })),
+      ...store.standalones().map((x) => ({ id: x.id, hosts: after(x.id, "standalone", [{ key: installKey(x.member), now: hostOf(x.member, x.webUrl) }]) })),
+      ...store.clusters().map((x) => ({ id: x.id, hosts: [...new Set(after(x.id, "cluster", x.nodes.map((n) => ({ key: installKey(n), now: hostOf(n, x.webUrl) }))))] })),
     ];
   };
   const certBound = () => new Map(store.serviceCertBindings().map((b) => [b.service, b]));

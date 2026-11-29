@@ -203,3 +203,29 @@ test("S41 step 6: a keystore read on the host that is not the bound version's ce
   assert.deepEqual([m.length, m[0]!.service, m[0]!.cert], [1, "solo", lib.cert]);
   store.close();
 });
+
+test("2026-11-29: a change of the whole cluster switches the client certificate to the pending one once the files are written", () => {
+  const { store } = setup();
+  services(store);
+  const old = library(store);
+  store.bindServiceCert("flow", old.cert, old.version, cli);
+  const next = sealVersion(readUpload(files()), box);
+  const sealed = JSON.parse(box.open(next.sealed)) as Record<string, string>;
+  const v2 = store.addNifiCertVersion(old.cert, { ...next, sha256: "e".repeat(64), sealed: box.seal(JSON.stringify({ ...sealed, keystore: Buffer.from("next keystore").toString("base64") })) }, cli);
+  const cfg = store.serviceConfig("flow")!;
+  const members = cfg.body.members.map((m) => ({ ...m, files: [...m.files, fileOf("keystore", `${m.installDir}/conf/keystore.jks`, Buffer.from("next keystore"))] }));
+  const revision = store.saveServiceConfigRollback("flow", { from: cfg.revision, base: cfg.revision, body: { members }, findings: [], note: null }, cli);
+  store.createServiceChange({ id: "chg_full", service: "flow", kind: "config", revision, mode: "full", phase: "stopping", plan: {}, options: {}, reason: null, progress: { wrote: false, rollingBack: false }, text: "test" }, cli);
+  const at = (progress: Record<string, unknown>) => {
+    store.updateServiceChange("chg_full", { state: "running", phase: "start", currentMember: null, message: null, finishedAt: null, progress });
+    return certRef(store, box, "flow")!;
+  };
+  assert.deepEqual(at({ wrote: false, rollingBack: false }), { cert: old.cert, version: old.version, sha256: old.sha256, pending: { cert: old.cert, version: v2 } }, "before writing: the bound one");
+  const written = at({ wrote: true, rollingBack: false });
+  assert.deepEqual(written, { cert: old.cert, version: v2, sha256: "e".repeat(64), pending: { cert: old.cert, version: old.version } }, "written: the new one, the old CA still trusted");
+  const got = executorCert(store, box, "nifi-1", "flow");
+  assert.ok(got.ok);
+  assert.equal(got.cert.version, v2);
+  assert.equal(at({ wrote: true, rollingBack: true }).version, old.version, "rolling back: the bound one again");
+  store.close();
+});

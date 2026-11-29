@@ -77,6 +77,24 @@ export function certDraftChanges(body: ServiceConfigBody, kind: "standalone" | "
   return out;
 }
 
+const WILDCARD = new Set(["", "0.0.0.0", "::", "[::]"]);
+
+/**
+ * The name each node answers to after the change, for the SAN check (2026-11-29): in the nifi.properties it will have
+ * (body), nifi.cluster.node.address (a cluster's), else nifi.web.https.host when it names a host, else the name given
+ * (what it reports now). nodes: by installKey.
+ */
+export function addressesAfter(body: ServiceConfigBody | undefined, kind: "standalone" | "cluster", box: SecretBox, nodes: { key: string; now: string }[]): string[] {
+  return nodes.map(({ key, now }) => {
+    const f = body?.members.find((m) => installKey(m) === key)?.files.find((x) => x.name === "nifi.properties");
+    const opened = f && openFile(f, box);
+    if (!opened?.ok) return now;
+    const have = effectiveProperties(opened.bytes);
+    const named = (k: string) => { const v = (have.get(k)?.value ?? "").trim(); return WILDCARD.has(v) ? "" : v; };
+    return (kind === "cluster" ? named("nifi.cluster.node.address") : "") || named("nifi.web.https.host") || now;
+  });
+}
+
 const SYSTEM: Actor = { id: "deployer", via: "cli" };
 
 /** Where a service's certificate comes from, as the keystore it should have says. */

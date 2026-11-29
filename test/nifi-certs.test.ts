@@ -336,3 +336,30 @@ test("only an admin creates certificate drafts, binds or uploads on a service", 
   assert.equal(t.store.nifiCerts().length, 0);
   assert.equal(t.store.serviceConfigDrafts("fits").length, 0);
 });
+
+test("2026-11-29: the SAN check goes by the node addresses after the change: an open draft's, else the newest revision's, else the reported ones", async () => {
+  const t = setup();
+  const props = (address: string) => Buffer.from(`nifi.cluster.node.address=${address}\nnifi.web.https.host=${address}\n`);
+  const body = (host: string, dir: string, address: string) => ({ host, installDir: dir, missing: [], files: [sealFile({ name: "nifi.properties", path: `${dir}/conf/nifi.properties`, modifiedAt: "2026-11-01T00:00:00Z" }, props(address), box)] });
+  const edge: DraftCluster = { kind: "cluster", id: "edge", service: "nifi", profile: "nifi-2.x", version: "2.5.0", webUrl: null, zookeeper: "zk:2181", zookeeperRoot: "/e", nodes: [member("nifi-1", "/opt/a", "10.0.0.1"), member("nifi-2", "/opt/b", "10.0.0.2")] } as DraftCluster;
+  const draft = t.store.createServiceDraft("uat", [], [edge], cli);
+  t.store.confirmServiceDraft(draft.id, { edge: { members: [body("nifi-1", "/opt/a", "10.0.0.1"), body("nifi-2", "/opt/b", "10.0.0.2")] } }, cli);
+  const check = async () => {
+    const r = await (await t.call("POST", "/api/nifi-certs/check", ADMIN, upload())).json() as { services: { id: string; ok: boolean; hosts: string[]; items: { code: string; ok: boolean; missing?: string[] }[] }[] };
+    return r.services.find((s) => s.id === "edge")!;
+  };
+  const before = await check();
+  assert.deepEqual(before.hosts, ["10.0.0.1", "10.0.0.2"], "the addresses in the kept nifi.properties");
+  assert.deepEqual(before.items.find((i) => i.code === "san")!.missing, ["10.0.0.1", "10.0.0.2"]);
+  // A draft moves the nodes to their host names (the certificate's SAN): the check goes by those.
+  const changes = [["nifi-1:/opt/a", "nifi-1.lab"], ["nifi-2:/opt/b", "nifi-2.lab"]].flatMap(([m, name]) => ["nifi.cluster.node.address", "nifi.web.https.host"].map((key) => ({ file: "nifi.properties", member: m, key, value: name })));
+  const d = await t.call("POST", "/api/services/edge/config/drafts", ADMIN, JSON.stringify({ changes }));
+  assert.equal(d.status, 201, await d.clone().text());
+  const open = await check();
+  assert.deepEqual(open.hosts, ["nifi-1.lab", "nifi-2.lab"]);
+  assert.equal(open.items.find((i) => i.code === "san")!.ok, true);
+  // Saved as the newest revision, it holds without the draft.
+  const id = (await d.json() as { id: string }).id;
+  assert.equal((await t.call("POST", `/api/services/edge/config/drafts/${id}/save`, ADMIN, "{}")).status, 201);
+  assert.deepEqual((await check()).hosts, ["nifi-1.lab", "nifi-2.lab"]);
+});

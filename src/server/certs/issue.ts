@@ -4,7 +4,7 @@
 // While a change of the service is running whose revision holds the key store of another library version, that one
 // is the pending version: its CA joins the bundle (NiFi restarts on either side of the change), and the client
 // certificate stays the bound one until the binding moves (S41: "trust both CAs first, switch the client certificate
-// after the restart").
+// after the restart"), or in a change of the whole cluster until the files are written (clientIsPending).
 
 import { createHash } from "node:crypto";
 import type { SecretBox } from "../secretbox.ts";
@@ -58,13 +58,28 @@ export function pendingCert(store: Store, box: SecretBox | undefined, service: s
   return null;
 }
 
+/**
+ * A change of the whole cluster (mode full) that has written the files, and is not rolling back: every node has the new
+ * stores, and the nodes start (or have started) with them, so the bound certificate may no longer be trusted or valid
+ * (2026-11-29: an expired one replaced). The client certificate is then the pending one, the bound one's CA still in the
+ * bundle; the binding itself moves when the change has applied the files (CertSources.sync).
+ */
+function clientIsPending(store: Store, service: string): boolean {
+  const change = store.activeServiceChange(service);
+  const p = (change?.progress ?? {}) as { wrote?: unknown; rollingBack?: unknown };
+  return change?.mode === "full" && p.wrote === true && p.rollingBack !== true;
+}
+
 /** The reference a watch entry carries (null: no certificate chosen). */
 export function certRef(store: Store, box: SecretBox | undefined, service: string): CertRef | null {
   const b = store.serviceCertBindings().find((x) => x.service === service);
   if (!b) return null;
   const v = store.nifiCert(b.cert)?.versions.find((x) => x.version === b.version);
   if (!v) return null;
-  return { cert: b.cert, version: b.version, sha256: v.sha256, pending: pendingCert(store, box, service, b) };
+  const pending = pendingCert(store, box, service, b);
+  const p = pending && clientIsPending(store, service) ? store.nifiCert(pending.cert)?.versions.find((x) => x.version === pending.version) : undefined;
+  if (pending && p) return { cert: pending.cert, version: pending.version, sha256: p.sha256, pending: { cert: b.cert, version: b.version } };
+  return { cert: b.cert, version: b.version, sha256: v.sha256, pending };
 }
 
 /** The services registered on a host (a standalone's, or a cluster with a node there). */

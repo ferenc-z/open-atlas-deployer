@@ -35,6 +35,15 @@ export function useDrafts(id: string, initial?: string): Drafts {
   return { list, active, choose: setChosen, refresh, took };
 }
 
+type FullBecause = { file: string; key?: string; why?: string }[];
+/** The keys (or files that cannot be compared) that make a change full; reasons in words (why) are apart. */
+const fullKeys = (list: FullBecause) => list.filter((f) => !f.why).map((f) => f.key ?? f.file);
+/** What makes a change full, as words after "because". */
+const fullReasons = (list: FullBecause) => {
+  const keys = fullKeys(list);
+  return [...(keys.length ? [`of ${keys.join(", ")}: nodes with the old and new values cannot share a cluster`] : []), ...list.flatMap((f) => (f.why ? [`the ${f.file} changes and ${f.why}`] : []))].join("; ");
+};
+
 /** A member by what a person tells it by: a node's address and port, a standalone's host. */
 export const memberName = (s: ServiceStatus, key: string | null) => {
   if (key === null) return s.kind === "cluster" ? "All nodes" : (s.members[0]?.host ?? "");
@@ -110,7 +119,7 @@ function Assessment({ change, s }: { change: ChangeAssessment; s: ServiceStatus 
         {!change.restart ? <span className="badge ok">No restart</span>
           : !cluster ? <span className="badge warn">Restart</span>
           : change.mode === "full" ? <span className="badge bad">Whole cluster stops and starts</span> : <span className="badge warn">Rolling restart</span>}
-        {cluster && change.mode === "full" && <span className="small"> because of {change.fullBecause.map((f) => f.key ?? f.file).join(", ")}: nodes with the old and new values cannot share a cluster.</span>}
+        {cluster && change.mode === "full" && <span className="small"> because {fullReasons(change.fullBecause)}.</span>}
       </p>
       <table className="props">
         <thead><tr>{cluster && <th>Node</th>}<th>File</th><th>Keys</th><th>Restart</th></tr></thead>
@@ -432,7 +441,7 @@ function Impact({ plan, s, request }: { plan: ChangePlan; s: ServiceStatus; requ
       <h4>The whole cluster goes down</h4>
       <p>Every node stops, so <strong>every flow stops and nothing is received or processed</strong> until the cluster has formed again: up to <strong>{longest}</strong> if each step takes all the time it is given (longer if a job waits for its host, or if it has to roll back).</p>
       <ul>
-        <li><strong>Why it cannot roll:</strong> <span className="mono">{plan.fullBecause.map((f) => f.key ?? f.file).join(", ")}</span> changes, and nodes with the old and new values cannot share a cluster. This cannot be limited to some nodes, and the other changes in this revision go with it.</li>
+        <li><strong>Why it cannot roll:</strong> {fullKeys(plan.fullBecause).length > 0 && <><span className="mono">{fullKeys(plan.fullBecause).join(", ")}</span> changes, and nodes with the old and new values cannot share a cluster. </>}{plan.fullBecause.flatMap((f) => (f.why ? [`The ${f.file} changes, and ${f.why}. `] : []))}This cannot be limited to some nodes, and the other changes in this revision go with it.</li>
         <li><strong>In this order:</strong> the nodes stop one by one, ordinary nodes first. Only when every one is confirmed gone are the files backed up and written. Only when every file is written do all nodes start together.</li>
         <li><strong>If a node will not stop:</strong> no file has been touched. The change waits for you: force kill and go on, or start again what was stopped.</li>
         <li><strong>If it fails after that:</strong> every node goes back to its old files and starts again, once, by itself: a second outage. If that fails too, it waits for you with the cluster down.</li>

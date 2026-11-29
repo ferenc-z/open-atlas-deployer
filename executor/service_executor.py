@@ -87,7 +87,7 @@ from executor_core import (  # noqa: F401
     FINAL, ID_RE, PROTOCOLS, Failed, ProtocolExecutor, Refused, Restarting, load_env_file, now_iso, write_json)
 # <<< executor_core
 
-VERSION = "0.9.11"
+VERSION = "0.9.12"
 # The executor's release (§8.6): one directory in the archive, holding only these files.
 PACKAGE = "open-atlas-service-executor"
 PACKAGE_FILES = ("service_executor.py", "launch.sh", "switch", "install.sh", "open-atlas-service-executor.service", "service-executor.env.example")
@@ -2454,13 +2454,18 @@ NIFI_TIME = re.compile(r"^(\d\d)/(\d\d)/(\d{4}) (\d\d):(\d\d):(\d\d)(?:\.(\d{1,3
 
 
 def nifi_target(w, props):
-    """(where to connect, the TLS name, port) of a watched NiFi's HTTPS API, or None without nifi.web.https.port."""
+    """(where to connect, the TLS name, port) of a watched NiFi's HTTPS API, or None without nifi.web.https.port.
+    0.9.12: the host and node address in the nifi.properties on the host come first, the watch entry's (what discovery
+    saw when the member was registered) only when the file has none: a change that moves a node to another name (and a
+    certificate made for it) is called by that name once NiFi runs with it."""
     https = w.get("https") or {}
     port = https.get("port") or as_port(props.get("nifi.web.https.port"))
     if not port:
         return None
-    host = https.get("host")
-    connect, sni = endpoint(host if host is not None else props.get("nifi.web.https.host"), w.get("nodeAddress") or props.get("nifi.cluster.node.address"))
+    host = props.get("nifi.web.https.host")
+    if host is None:
+        host = https.get("host")
+    connect, sni = endpoint(host, (props.get("nifi.cluster.node.address") or "").strip() or w.get("nodeAddress"))
     return connect, sni, port
 
 
