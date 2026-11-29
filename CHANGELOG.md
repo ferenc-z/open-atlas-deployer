@@ -8,7 +8,8 @@ the section of this file under `## <version>`. A version with a `-` (such as `0.
 - Certificate change that cannot roll: a cluster change whose keystore or truststore changes is planned as a whole-cluster
   stop and start when the certificate in use has expired, or old and new certificates do not trust each other; the plan
   says why ("because the keystore changes and the certificate in use … expired on …"). Once every node's files are
-  written, the service executor connects with the new certificate (the old CA still trusted).
+  written, the service executor connects with the new certificate (the old CA still trusted). A service bound to no
+  library certificate (its own) gets the new one from the change's start; rolling back, none again.
 - The certificate SAN check (library check, the service's Certificates page, certificate drafts) goes by each node's
   address after the change: `nifi.cluster.node.address`, else `nifi.web.https.host`, from an open draft that changes
   them, else the newest revision, else the reported address.

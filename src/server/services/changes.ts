@@ -10,6 +10,7 @@
 // Its rule above the others: no node starts while the nodes' files are a mix of old and new.
 
 import { createHash, randomBytes } from "node:crypto";
+import { certRef } from "../certs/issue.ts";
 import type { Handoff } from "../handoff.ts";
 import { newJobId } from "../handoff.ts";
 import type { SecretBox } from "../secretbox.ts";
@@ -1179,6 +1180,9 @@ export class ServiceChanges {
     const view = this.look(c, step, (why) => refuse(`Cannot look at every node: ${why}.`));
     if (!view) return;
     const warnings: string[] = [];
+    // 2026-11-29: a service bound to no certificate gets the change's library version from its start (certRef): an
+    // executor that has not fetched it yet answers no-certificate, which is waited on until the gate's deadline.
+    if (this.iso() <= step.deadline && certRef(this.store, this.box, c.service) && [...view.answers.values()].some((a) => a.rest.state === "no-certificate")) return;
     for (const pm of plan.members) {
       const a = view.answers.get(pm.member)!;
       const changed = fileStand(pm, a).changed;

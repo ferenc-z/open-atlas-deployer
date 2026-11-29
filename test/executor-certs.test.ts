@@ -229,3 +229,23 @@ test("2026-11-29: a change of the whole cluster switches the client certificate 
   assert.equal(at({ wrote: true, rollingBack: true }).version, old.version, "rolling back: the bound one again");
   store.close();
 });
+
+test("2026-11-29: unbound (its own certificate), a change of the whole cluster to a library version has that version from the start", () => {
+  const { store } = setup();
+  services(store);
+  const lib = library(store);
+  assert.equal(certRef(store, box, "flow"), null, "own certificate: none");
+  const cfg = store.serviceConfig("flow")!;
+  const keystore = toolkit("keystore.jks");
+  const members = cfg.body.members.map((m) => ({ ...m, files: [...m.files, fileOf("keystore", `${m.installDir}/conf/keystore.jks`, keystore)] }));
+  const revision = store.saveServiceConfigRollback("flow", { from: cfg.revision, base: cfg.revision, body: { members }, findings: [], note: null }, cli);
+  store.createServiceChange({ id: "chg_own", service: "flow", kind: "config", revision, mode: "full", phase: "gate", plan: {}, options: {}, reason: null, progress: { wrote: false, rollingBack: false }, text: "test" }, cli);
+  assert.deepEqual(certRef(store, box, "flow"), { cert: lib.cert, version: lib.version, sha256: lib.sha256, pending: null }, "from the gate on");
+  const got = executorCert(store, box, "nifi-1", "flow");
+  assert.ok(got.ok);
+  assert.equal(got.cert.version, lib.version);
+  assert.equal(got.cert.caPem.match(/BEGIN CERTIFICATE/g)!.length, 1, "its CA alone");
+  store.updateServiceChange("chg_own", { state: "running", phase: "stopping", currentMember: null, message: null, finishedAt: null, progress: { wrote: true, rollingBack: true } });
+  assert.equal(certRef(store, box, "flow"), null, "rolling back: none again");
+  store.close();
+});
