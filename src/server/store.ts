@@ -476,6 +476,8 @@ export class Store {
       if (!draftCols.includes("places")) this.db.exec("ALTER TABLE registration_drafts ADD COLUMN places TEXT");
       // S39 step 6 (§7.9): a draft of changes to a registered business (its id); NULL for a new business.
       if (!draftCols.includes("flow")) this.db.exec("ALTER TABLE registration_drafts ADD COLUMN flow TEXT");
+      // §7.9 (owner 2026-11-29): what the assistant understood of the draft (story, claims to confirm, a name); NULL until it wrote one.
+      if (!draftCols.includes("analysis")) this.db.exec("ALTER TABLE registration_drafts ADD COLUMN analysis TEXT");
       // S39 step 5 (§7.7 8): the rows one registration action writes over several services share an op.
       if (!(this.db.prepare("PRAGMA table_info(flow_changes)").all() as Row[]).some((c) => c.name === "op")) this.db.exec("ALTER TABLE flow_changes ADD COLUMN op TEXT");
     }
@@ -2277,13 +2279,18 @@ export class Store {
     const groups = from?.groups ?? [], handoffs = from?.handoffs ?? [], places = from?.places ?? [];
     this.db.prepare("INSERT INTO registration_drafts (id, created_by, name, groups, handoffs, preview, places, flow, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)")
       .run(id, by, name, JSON.stringify(groups), JSON.stringify(handoffs), JSON.stringify(places), from?.flow ?? null, at, at);
-    return { id, createdBy: by, name, groups, handoffs, preview: null, places, flow: from?.flow ?? null, createdAt: at, updatedAt: at };
+    return { id, createdBy: by, name, groups, handoffs, preview: null, places, flow: from?.flow ?? null, analysis: null, createdAt: at, updatedAt: at };
+  }
+
+  /** Saves (null clears) what the assistant understood of a draft; touches it. */
+  setRegistrationDraftAnalysis(id: string, analysis: DraftAnalysis | null) {
+    this.db.prepare("UPDATE registration_drafts SET analysis = ?, updated_at = ? WHERE id = ?").run(analysis === null ? null : JSON.stringify(analysis), this.stamp(), id);
   }
 
   registrationDraft(id: string): RegistrationDraft | null {
     const r = this.db.prepare("SELECT * FROM registration_drafts WHERE id = ? AND updated_at >= ?").get(id, new Date(this.now().getTime() - REGISTRATION_DRAFT_TTL_MS).toISOString()) as Row | undefined;
     return r ? { id: r.id, createdBy: r.created_by, name: r.name ?? null, groups: JSON.parse(r.groups), handoffs: JSON.parse(r.handoffs), preview: r.preview === null ? null : JSON.parse(r.preview),
-      places: r.places ? JSON.parse(r.places) : [], flow: r.flow ?? null, createdAt: r.created_at, updatedAt: r.updated_at } : null;
+      places: r.places ? JSON.parse(r.places) : [], flow: r.flow ?? null, analysis: r.analysis ? JSON.parse(r.analysis) : null, createdAt: r.created_at, updatedAt: r.updated_at } : null;
   }
 
   /** The open drafts that change one registered business, newest first (S39 step 8: the business page's "Confirm changes"). */
@@ -2596,6 +2603,20 @@ export interface RegistrationDraft {
   places: WorkerPlace[];
   /** S39 step 6: the registered business this draft changes (its commit applies the difference); null for a new one. */
   flow: string | null;
+  /** §7.9 (owner 2026-11-29): what the assistant understood of it (register explain); null until then. */
+  analysis: DraftAnalysis | null;
+}
+/** What a claim is about: a chain edge (segment ids from the preview), a told hand-over (hof_…) or an outside end. */
+export interface DraftClaimEdge { from?: string; to?: string; handoff?: string; system?: string }
+/** One thing the assistant is not certain of, for a person to confirm (Yes) or correct (No, then the assistant rewrites it). */
+export interface DraftClaim {
+  id: string; sentence: string; why: string; basis: string; edge?: DraftClaimEdge;
+  state: "open" | "confirmed" | "corrected"; confirmedBy?: string; confirmedAt?: string;
+}
+export interface DraftAnalysis {
+  story: string; claims: DraftClaim[]; name: string | null;
+  /** The draft's groups and told hand-overs it was written against (draftBasis): another value now = stale. */
+  against: string; by: string; at: string;
 }
 /** S39 step 4 (§7.8 6): one worker placed by the owner; service/group null = not in NiFi. */
 export interface WorkerPlace { schedule: string; worker: string; service: string | null; group: string | null; quote: string; placedBy: string; placedAt: string }

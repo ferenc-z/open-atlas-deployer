@@ -73,7 +73,10 @@ function setup() {
     const body = await rpc(key, "tools/call", { name: "register", arguments: { ...args, request_id: `r${++rid}` } });
     return { isError: Boolean(body.result.isError), value: JSON.parse(body.result.content[0].text) };
   };
-  const http = async (key: string, method: string, path: string) => { const res = await app.request(`/deploy/api/${path}`, { method, headers: { authorization: `Bearer ${key}` } }); return { status: res.status, body: (await res.json()) as any }; };
+  const http = async (key: string, method: string, path: string, body?: unknown) => {
+    const res = await app.request(`/deploy/api/${path}`, { method, headers: { authorization: `Bearer ${key}`, ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    return { status: res.status, body: (await res.json()) as any };
+  };
   return { store, names, register, http };
 }
 
@@ -200,4 +203,55 @@ test("pages: the business list, its registration block, the drafts that change i
   const page = (await t.http("dpk_owner", "GET", "services/n1/page")).body;
   assert.equal(page.businessCount, 1);
   assert.ok(Array.isArray(page.affected));
+});
+
+test("register explain (§7.9): the Assistant writes its understanding back, a person confirms each claim, Register waits for them", async () => {
+  const t = setup();
+  const d = (await t.register("dpk_owner", { action: "draft" })).value.draft as string;
+  await t.register("dpk_owner", { action: "add", draft: d, links: [link(C)] });
+  const gap = (await t.register("dps_assistant", { action: "preview", draft: d })).value.gaps.find((g: { kind: string }) => g.kind === "exit-unregistered");
+  // The understanding closes the gap: recorded as a told hand-over first, so the chain closes.
+  const hof = (await t.register("dps_assistant", { action: "declare-handoff", draft: d, from: { service: "n1", group: C, component: gap.component }, to: { system: "对账系统" }, quote: "助手核对：PutFile 写到对账系统的目录" })).value.handoff.id as string;
+  const claim = { sentence: "对账收的数据最后交给对账系统。", why: "PutFile 的目录就是对账系统读的目录。", basis: "看了 PutFile 的目录；上一小时写出 12 个文件。", edge: { handoff: hof } };
+
+  // Validation: claims is required (the tool says so), sizes are checked, an edge names a hand-over the draft has.
+  assert.equal((await t.register("dps_assistant", { action: "explain", draft: d, story: "x" })).value.finding.code, "mcp/arguments");
+  assert.equal((await t.register("dps_assistant", { action: "explain", draft: d, story: "x", claims: [{ ...claim, sentence: "长".repeat(501) }] })).value.finding.code, "register/bad-request");
+  assert.equal((await t.register("dps_assistant", { action: "explain", draft: d, claims: [] })).value.finding.code, "register/bad-request", "the first one needs a story");
+  assert.equal((await t.register("dps_assistant", { action: "explain", draft: d, story: "x", claims: [{ ...claim, edge: { handoff: "hof_000000000000" } }] })).value.finding.code, "register/bad-handoff");
+  assert.equal((await t.register("dps_assistant", { action: "explain", draft: d, story: "x", claims: Array.from({ length: 21 }, () => claim) })).value.finding.code, "register/bad-request");
+  // Keys: the check-up's cannot write it; explain and confirm exist on drafts only.
+  assert.equal((await t.http("dpc_checkup", "POST", "registrations/explain", { draft: d, story: "x", claims: [], request_id: "c1" })).status, 403);
+  assert.equal((await t.http("dpk_owner", "POST", "registrations/explain", { story: "x", claims: [], request_id: "c2" })).body.error, "register/bad-request");
+
+  const wrote = await t.register("dps_assistant", { action: "explain", draft: d, story: "数据从对账收进来，处理后写给对账系统。", claims: [claim], name: "对账" });
+  assert.equal(wrote.isError, false, JSON.stringify(wrote.value));
+  const a = wrote.value.analysis;
+  assert.deepEqual([a.stale, a.open, a.name, a.claims[0].state], [false, 1, "对账", "open"]);
+  const A = a.claims[0].id as string;
+  assert.match(A, /^cl_[0-9a-f]{12}$/);
+  assert.equal((await t.http("dpk_owner", "GET", `registrations/drafts/${d}`)).body.analysis.open, 1, "the page reads it with the draft");
+
+  // Register waits for the claim; only a person says Yes.
+  assert.equal((await t.register("dpk_owner", { action: "commit", draft: d, name: "对账" })).value.finding.code, "register/claims-open");
+  assert.equal((await t.http("dps_assistant", "POST", "registrations/confirm", { draft: d, claim: A, request_id: "c3" })).body.error, "register/person-only");
+  const yes = await t.http("dpk_owner", "POST", "registrations/confirm", { draft: d, claim: A, request_id: "c4" });
+  assert.deepEqual([yes.status, yes.body.open], [200, 0]);
+
+  // Rewritten: a confirmed claim with the same sentence stays confirmed, a new one is open.
+  const again = (await t.register("dps_assistant", { action: "explain", draft: d, claims: [{ ...claim, id: A }, { sentence: "没有别的出口。", why: "组里只有一个 PutFile。", basis: "look components" }] })).value.analysis;
+  assert.deepEqual(again.claims.map((c: { state: string }) => c.state), ["confirmed", "open"]);
+  assert.equal(again.story, "数据从对账收进来，处理后写给对账系统。", "the story is kept when left out");
+  const B = again.claims[1].id as string;
+
+  // The hand-overs change: the analysis is stale, its claims cannot be confirmed, and it does not hold Register up.
+  await t.register("dps_assistant", { action: "declare-handoff", draft: d, replace: hof, from: { service: "n1", group: C, component: gap.component }, to: { system: "对账系统" }, quote: "负责人说：写到对账系统的共享目录" });
+  assert.equal((await t.http("dpk_owner", "GET", `registrations/drafts/${d}`)).body.analysis.stale, true);
+  assert.equal((await t.http("dpk_owner", "POST", "registrations/confirm", { draft: d, claim: B, request_id: "c5" })).body.error, "register/analysis-stale");
+
+  // After the owner's No the assistant re-checks and writes back, marking the claim corrected; then Register goes through.
+  const fixed = (await t.register("dps_assistant", { action: "explain", draft: d, claims: [{ ...claim, id: A }, { id: B, sentence: "另有一路写到归档目录。", why: "负责人说的。", basis: "look components：第二个 PutFile", corrected: true }] })).value.analysis;
+  assert.deepEqual([fixed.stale, fixed.open, fixed.claims[1].state], [false, 0, "corrected"]);
+  const done = (await t.register("dpk_owner", { action: "commit", draft: d, name: "对账" })).value;
+  assert.match(done.flow, /^flw_/, JSON.stringify(done));
 });

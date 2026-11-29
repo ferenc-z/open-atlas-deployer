@@ -266,6 +266,8 @@ export class RegisterPublisher {
     if (b.draft !== undefined) {
       if (b.links !== undefined) throw new RegError("register/bad-request", "A draft is committed with its own groups: add links to the draft first.");
       const d = reg.draft(b.draft);
+      // §7.9: the assistant's claims about the draft wait for a person's Yes (or were corrected) before anything else.
+      reg.checkClaims(d);
       if (d.flow) return this.commitChanges(d, b, actor);
       draft = d.id;
       name = nameOf(b.name ?? d.name);

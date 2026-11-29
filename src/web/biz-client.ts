@@ -28,6 +28,8 @@ export interface BizClient {
   preview(draft: string): Promise<unknown>;
   declareHandoff(draft: string, handoff: HandoffInput): Promise<unknown>;
   placeWorker(draft: string, place: { schedule: string; worker: string; quote: string; group?: { service: string; group: string }; outside?: boolean }): Promise<unknown>;
+  /** The person's Yes to one of the assistant's claims about the draft. */
+  confirmClaim(draft: string, claim: string): Promise<{ draft: string; claim: string; open: number }>;
   /** The person's own: commit a draft (a new business, or the changes to a registered one). */
   commit(draft: string, name?: string): Promise<CommitResult>;
   /** `register rename`. */
@@ -56,6 +58,7 @@ export function makeBizClient(call: Call, newId: () => string = requestId): BizC
     preview: (draft) => call("POST", "registrations/preview", { draft }),
     declareHandoff: (draft, handoff) => write("declare-handoff", { draft, ...handoff }),
     placeWorker: (draft, place) => write("place-worker", { draft, ...place }),
+    confirmClaim: (draft, claim) => write("confirm", { draft, claim }),
     commit: (draft, name) => write("commit", { draft, ...(name ? { name } : {}) }),
     rename: (flow, name) => write("rename", { flow, name }),
     unregister: (flow) => write("unregister", { flow }),

@@ -3,12 +3,15 @@
 // draft when it opens (business-registration.md 7.9) and reads it every 2 seconds, so what the assistant changes shows up.
 //   1. Paste the NiFi links of the business's groups: "Read the links" adds them to the draft directly (no AI); refusals
 //      show next to the step; the groups found are listed (and can be taken out again).
-//   2. Business path: the chain drawn from the draft's preview, gaps as dashed boxes; below it each gap as a question card
-//      that works on the draft directly (handoff / place-worker / add the neighbour). Under each gap an optional "Ask the
-//      assistant about this gap" opens the embedded Deploy Assistant (same chat as the Ask AI drawer; its page context
-//      carries the draft id and the gap id). Without the assistant the button is not there: everything is possible without AI.
+//   2. How this business runs (owner 2026-11-29, "AI understands, the person confirms"): "Let the assistant analyze" opens
+//      the embedded Workbench chat (page context: the draft id) with the sentence to send; the assistant writes back its
+//      story, claims and a suggested name (register explain), and the person answers each claim Yes or No (No opens the
+//      chat under it with the claim id). The Deployer opens no OMA session of its own. Without the assistant (no AI, or the
+//      person prefers): the chain drawn from the preview and a question card per gap, under "Without the assistant"
+//      (shown directly when the assistant is not there), so registering works without AI.
 //   3. Name and register: the person's click (the assistant never commits).
-// Steps 2 and 3 are dimmed and inert until the step before is done (1: the draft has a group; 2: the preview has no gap);
+// Steps 2 and 3 are dimmed and inert until the step before is done (1: the draft has a group; 2: the preview has no gap
+// and every claim of an analysis that is not out of date is confirmed or corrected);
 // a done step's number turns into a check mark.
 // Fixed text is English; the sentences about the groups come from the server and the AI.
 
@@ -17,8 +20,8 @@ import { biz } from "./biz-data.ts";
 import { ApiError } from "./api.ts";
 import { AssistantFrame, pageContext, type HostActions } from "./Assistant.tsx";
 import { AiMissing } from "./Setup.tsx";
-import { canRegister, chainOf, edgeText, groupProblems, handoffOf, isIncoming, parseLinks, previewStale, refusalOf, type GapAnswer } from "./biz-view.ts";
-import type { CommitResult, Preview, PreviewGap, RegDraft } from "./biz-types.ts";
+import { aiPath, analyzeSentence, canRegister, chainOf, claimsSettled, edgeText, groupProblems, handoffOf, isIncoming, parseLinks, previewStale, refusalOf, type GapAnswer } from "./biz-view.ts";
+import type { CommitResult, Preview, PreviewGap, RegAnalysis, RegDraft, RegDraftHandoff } from "./biz-types.ts";
 import { copyText } from "./clipboard.ts";
 import { businessesHref, flowHref } from "./flow-routes.ts";
 import "./ops.css";
@@ -46,6 +49,9 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
   const [linkText, setLinkText] = useState("");
   const [linkError, setLinkError] = useState("");
   const [askGap, setAskGap] = useState<string | null>(null);
+  // Where the embedded chat is open in the assistant's part: "analyze", or a claim's id (its No).
+  const [ask, setAsk] = useState<string | null>(null);
+  const [manual, setManual] = useState(false);
   // The poll's own trouble (the draft expired, the server is away): kept apart so a good read does not wipe an action's error.
   const [pollError, setPollError] = useState("");
   const [refusal, setRefusal] = useState<ReturnType<typeof refusalOf> | undefined>();
@@ -56,7 +62,9 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
 
   const adopt = useCallback((d: RegDraft) => {
     setDraft((was) => (was && was.draft === d.draft && was.updatedAt === d.updatedAt && JSON.stringify(was.preview) === JSON.stringify(d.preview) ? was : d));
-    if (!typed.current && d.name) setName(d.name);
+    // Step 3 starts with the draft's name, else the one the assistant suggests; what the person typed stays.
+    const suggested = d.name ?? d.analysis?.name;
+    if (!typed.current && suggested) setName(suggested);
   }, []);
   const begin = useCallback(async () => {
     setError("");
@@ -66,7 +74,7 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
     if (started.current) return;
     started.current = true;
     const old = remembered();
-    (old ? biz.draft(old).then((d) => (d.flow ? undefined : d), () => undefined) : Promise.resolve(undefined)).then((d) => { if (d) { setDraft(d); if (d.name) setName(d.name); } else void begin(); });
+    (old ? biz.draft(old).then((d) => (d.flow ? undefined : d), () => undefined) : Promise.resolve(undefined)).then((d) => { if (d) { setDraft(d); const n = d.name ?? d.analysis?.name; if (n) setName(n); } else void begin(); });
   }, [begin]);
 
   // The page follows the draft: every 2 seconds, and at once after something the page itself did.
@@ -107,7 +115,7 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
 
   const preview = draft?.preview ?? undefined;
   const register = async () => {
-    if (!draft || !preview || !canRegister(preview, name)) return;
+    if (!draft || !preview || !canRegister(preview, name) || !claimsSettled(draft.analysis)) return;
     setBusy(true); setError(""); setRefusal(undefined);
     try {
       const r = await biz.commit(draft.draft, name.trim());
@@ -121,7 +129,7 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
   };
   const startOver = async () => {
     const old = draft?.draft;
-    setDone(undefined); setRefusal(undefined); setDraft(undefined); setLinkText(""); setLinkError(""); setAskGap(null);
+    setDone(undefined); setRefusal(undefined); setDraft(undefined); setLinkText(""); setLinkError(""); setAskGap(null); setAsk(null); setManual(false);
     if (old) await biz.discardDraft(old).catch(() => undefined);
     await begin();
   };
@@ -130,8 +138,43 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
   const problems = preview ? groupProblems(preview) : [];
   const stale = draft ? previewStale(draft) : false;
   const step1 = (draft?.groups.length ?? 0) > 0;
-  const step2 = step1 && preview !== undefined && preview.gaps.length === 0;
+  const analysis = draft?.analysis ?? null;
+  const step2 = step1 && preview !== undefined && preview.gaps.length === 0 && claimsSettled(analysis);
   const services = [...new Set(draft?.groups.map((g) => g.service) ?? [])];
+  // Step 2 without the assistant: the engine's path and a question card per gap (works with no AI at all).
+  const withoutAi = preview && (
+    <div className="rg-manual-body">
+      {stale && <p className="fl-muted" style={{ margin: 0 }}>The groups changed after this picture was made; it is being read again.</p>}
+      {problems.length > 0 && <div className="rg-problem"><b>Cannot use ({problems.length})</b>{problems.map((p) => <span key={p}>{p}</span>)}</div>}
+      <PathLine preview={preview} chain={chain} />
+      {preview.gaps.map((g, i) => (
+        <div key={`${g.id}:${draft!.handoffs.length}:${draft!.groups.length}:${draft!.places.length}`} className="rg-gapq">
+          <b style={{ fontSize: 13 }}>Gap {i + 1} of {preview.gaps.length}</b>
+          <GapForm gap={g} preview={preview} busy={busy}
+            onHandoff={(a) => { const h = handoffOf(preview, g, a); if (!h) return setError(isIncoming(g.kind) ? "Choose where it comes from, which part sends it, and say it in your words." : "Say which part sends it, where it goes, and say it in your words."); void change(() => biz.declareHandoff(draft!.draft, h)); }}
+            onPlace={(p) => void change(() => biz.placeWorker(draft!.draft, p))}
+            onAdd={() => { const link = g.neighbor?.link; if (link) void change(() => biz.addLinks(draft!.draft, [link])); }} />
+          {canAsk && id && (
+            <div className="fl-row">
+              <button type="button" className="fl-btn small" onClick={() => setAskGap(askGap === g.id ? null : g.id)}>{askGap === g.id ? "Hide the assistant" : "Ask the assistant about this gap"}</button>
+            </div>
+          )}
+          {canAsk && id && askGap === g.id && (
+            <div className="rg-frame">
+              <AssistantFrame workbenchUrl={workbenchUrl} {...(environment ? { environment } : {})} context={pageContext(environment, "register", { draft: id, gap: g.id })} actions={actions} />
+            </div>
+          )}
+        </div>
+      ))}
+      {!canAsk && preview.gaps.length > 0 && <p className="fl-muted" style={{ margin: 0 }}>The assistant is there when you sign in through Workbench. You can answer the gaps here without it.</p>}
+      <div className="rg-outside">
+        <b>Checked one step outside your groups</b>
+        {(preview.notes ?? []).map((n, i) => <span key={i}>{n}</span>)}
+        {!preview.gaps.some((g) => g.kind === "exit-unregistered" || g.kind === "entry-unregistered") && <span>No exit leads to a group that is not registered.</span>}
+      </div>
+      <span className="fl-muted" style={{ fontSize: 12 }}>Hover an arrow for the connection. Gray = seen on the canvas or in the schedule definitions · blue = S2S · green = a shared module · purple dashed = a handoff you described</span>
+    </div>
+  );
   return (
     <div className="fl ops ops-wide">
       <a href={businessesHref()}>← All businesses</a>
@@ -166,45 +209,23 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
           )}
         </section>
 
-        <section className={`rg-step${step1 ? "" : " off"}`} aria-label="Business path" {...off(!step1)}>
-          <div className="rg-step-head"><Num n={2} ok={step2} /><b>Business path</b></div>
-          <p className="fl-muted" style={{ margin: 0 }}>Where the data enters, which group hands it to which, and where it leaves. Gaps are hand-overs the page cannot see; answer each one.</p>
+        <section className={`rg-step${step1 ? "" : " off"}`} aria-label="How this business runs" {...off(!step1)}>
+          <div className="rg-step-head"><Num n={2} ok={step2} /><b>How this business runs</b></div>
           {step1 && <AiMissing use="assistant" what="The Deploy Assistant" />}
           {error && <p className="fl-error" style={{ margin: 0 }}>{error}</p>}
           {step1 && !preview && <div className="bz-empty" style={{ textAlign: "center" }}>The groups are added. Reading how they connect…</div>}
-          {preview && (
-            <>
-              {stale && <p className="fl-muted" style={{ margin: 0 }}>The groups changed after this picture was made; it is being read again.</p>}
-              {problems.length > 0 && <div className="rg-problem"><b>Cannot use ({problems.length})</b>{problems.map((p) => <span key={p}>{p}</span>)}</div>}
-              <PathLine preview={preview} chain={chain} />
-              {preview.gaps.map((g, i) => (
-                <div key={`${g.id}:${draft!.handoffs.length}:${draft!.groups.length}:${draft!.places.length}`} className="rg-gapq">
-                  <b style={{ fontSize: 13 }}>Gap {i + 1} of {preview.gaps.length}</b>
-                  <GapForm gap={g} preview={preview} busy={busy}
-                    onHandoff={(a) => { const h = handoffOf(preview, g, a); if (!h) return setError(isIncoming(g.kind) ? "Choose where it comes from, which part sends it, and say it in your words." : "Say which part sends it, where it goes, and say it in your words."); void change(() => biz.declareHandoff(draft!.draft, h)); }}
-                    onPlace={(p) => void change(() => biz.placeWorker(draft!.draft, p))}
-                    onAdd={() => { const link = g.neighbor?.link; if (link) void change(() => biz.addLinks(draft!.draft, [link])); }} />
-                  {canAsk && id && (
-                    <div className="fl-row">
-                      <button type="button" className="fl-btn small" onClick={() => setAskGap(askGap === g.id ? null : g.id)}>{askGap === g.id ? "Hide the assistant" : "Ask the assistant about this gap"}</button>
-                    </div>
-                  )}
-                  {canAsk && id && askGap === g.id && (
-                    <div className="rg-frame">
-                      <AssistantFrame workbenchUrl={workbenchUrl} {...(environment ? { environment } : {})} context={pageContext(environment, "register", { draft: id, gap: g.id })} actions={actions} />
-                    </div>
-                  )}
-                </div>
-              ))}
-              {!canAsk && preview.gaps.length > 0 && <p className="fl-muted" style={{ margin: 0 }}>The assistant is there when you sign in through Workbench. You can answer the gaps here without it.</p>}
-              <div className="rg-outside">
-                <b>Checked one step outside your groups</b>
-                {(preview.notes ?? []).map((n, i) => <span key={i}>{n}</span>)}
-                {!preview.gaps.some((g) => g.kind === "exit-unregistered" || g.kind === "entry-unregistered") && <span>No exit leads to a group that is not registered.</span>}
-              </div>
-              <span className="fl-muted" style={{ fontSize: 12 }}>Hover an arrow for the connection. Gray = seen on the canvas or in the schedule definitions · blue = S2S · green = a shared module · purple dashed = a handoff you described</span>
-            </>
+          {canAsk && id && step1 && !done && (
+            <Understanding draft={id} analysis={analysis} preview={preview} handoffs={draft!.handoffs} busy={busy} ask={ask} setAsk={setAsk}
+              onConfirm={(claim) => void change(() => biz.confirmClaim(id, claim))}
+              frame={(extra) => <div className="rg-frame"><AssistantFrame workbenchUrl={workbenchUrl} {...(environment ? { environment } : {})} context={pageContext(environment, "register", { draft: id, ...extra })} actions={actions} /></div>} />
           )}
+          {preview && canAsk && (
+            <details className="rg-manual" open={manual} onToggle={(e) => setManual(e.currentTarget.open)}>
+              <summary>Without the assistant</summary>
+              {manual && withoutAi}
+            </details>
+          )}
+          {preview && !canAsk && withoutAi}
         </section>
 
         <section className={`rg-step${step2 || done ? "" : " off"}`} aria-label="Name and register" {...off(!step2 && !done)}>
@@ -214,9 +235,9 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
               <div className="fl-row">
                 <label htmlFor="rg-name">Name</label>
                 <input id="rg-name" className="fl-input" style={{ flex: "1 1 200px" }} value={name} onChange={(e) => { typed.current = true; setName(e.target.value); }} />
-                <button type="button" className="fl-btn primary" disabled={busy || stale || !canRegister(preview, name)} onClick={() => void register()}>Register</button>
+                <button type="button" className="fl-btn primary" disabled={busy || stale || !canRegister(preview, name) || !claimsSettled(analysis)} onClick={() => void register()}>Register</button>
               </div>
-              <span className="fl-muted">{!preview ? "Register is available once the groups are connected." : preview.gaps.length > 0 ? `Settle the ${preview.gaps.length === 1 ? "gap" : "gaps"} first.` : problems.length > 0 ? "Fix the groups that cannot be used first." : !name.trim() ? "Give it a name." : "You can add or remove groups later, from the business page or by telling the assistant."}</span>
+              <span className="fl-muted">{!preview ? "Register is available once the groups are connected." : preview.gaps.length > 0 ? `Settle the ${preview.gaps.length === 1 ? "gap" : "gaps"} first.` : !claimsSettled(analysis) ? `Answer the assistant's ${analysis!.open === 1 ? "question" : `${analysis!.open} questions`} in step 2 first.` : problems.length > 0 ? "Fix the groups that cannot be used first." : !name.trim() ? "Give it a name." : "You can add or remove groups later, from the business page or by telling the assistant."}</span>
               {refusal && <Refusal r={refusal} />}
             </>
           )}
@@ -229,6 +250,98 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
           )}
         </section>
       </div>
+    </div>
+  );
+}
+
+/** Step 2 with the assistant (7.9, owner 2026-11-29): the assistant reads the draft in the embedded Workbench chat and writes
+ *  back what it understood (register explain); the page shows its story, a simple path and the claims it is not sure of,
+ *  each answered Yes (confirm) or No (the chat opens under it, the assistant re-checks and rewrites the draft). The embed
+ *  cannot send or prefill a message yet, so the sentence to send is shown with a copy button. */
+function Understanding({ draft, analysis, preview, handoffs, busy, ask, setAsk, onConfirm, frame }: {
+  draft: string; analysis: RegAnalysis | null; preview: Preview | undefined; handoffs: RegDraftHandoff[]; busy: boolean;
+  ask: string | null; setAsk: (v: string | null) => void; onConfirm: (claim: string) => void; frame: (extra: Record<string, string>) => ReactNode;
+}) {
+  const analyzing = ask === "analyze";
+  const startButton = (label: string) => <button type="button" className={`fl-btn${analysis ? " small" : " primary"}`} onClick={() => setAsk(analyzing ? null : "analyze")}>{analyzing ? "Hide the assistant" : label}</button>;
+  const stops = preview ? aiPath(preview, analysis, handoffs) : [];
+  return (
+    <div className="rg-ai">
+      {!analysis && (
+        <>
+          <p style={{ margin: 0 }}>The assistant reads the groups, checks the hand-overs it is not sure of, and writes down how the business runs. You only confirm.</p>
+          <div className="fl-row" style={{ gap: 10 }}>
+            {startButton("Let the assistant analyze")}
+            {analyzing && <span className="fl-muted" role="status">Waiting for the assistant to write its analysis…</span>}
+          </div>
+        </>
+      )}
+      {analysis && (
+        <div className="fl-row" style={{ gap: 10 }}>
+          {analysis.stale
+            ? <span className="rg-stale" role="status">Out of date: the groups or hand-overs changed after the assistant wrote this. Re-analyze.</span>
+            : <span className="fl-muted" role="status">Written by the assistant{analysis.at ? ` · ${new Date(analysis.at).toLocaleString()}` : ""}</span>}
+          {startButton(analysis.stale ? "Re-analyze" : "Analyze again")}
+        </div>
+      )}
+      {analyzing && <SendHint sentence={analyzeSentence(draft)} />}
+      {analyzing && frame({})}
+      {analysis && (
+        <>
+          <p className="rg-story">{analysis.story}</p>
+          {stops.length > 0 && (
+            <div className="rg-path" role="list" aria-label="Business path">
+              {stops.map((s, i) => (
+                <Fragment key={s.key}>
+                  {i > 0 && <span className={`rg-arrow${s.unsure ? " unsure" : ""}`} aria-label={s.unsure ? "Not sure: see below" : "then"}>{s.unsure ? "→?" : "→"}</span>}
+                  <span role="listitem" className="rg-stop">{s.boxes.map((b) => <span key={b.label} className={`rg-box${b.outside ? " out" : ""}${b.shared ? " shared" : ""}`} title={b.title}>{b.label}</span>)}</span>
+                </Fragment>
+              ))}
+            </div>
+          )}
+          {preview && preview.gaps.length > 0 && !analysis.stale && <p className="rg-stale" style={{ margin: 0 }}>{preview.gaps.length === 1 ? "One hand-over is" : `${preview.gaps.length} hand-overs are`} still not connected. Tell the assistant, or answer {preview.gaps.length === 1 ? "it" : "them"} under Without the assistant.</p>}
+          {analysis.claims.length > 0 && (
+            <div className="rg-claims">
+              <div className="fl-row" style={{ gap: 10 }}><b>Is this right?</b>{!analysis.stale && <span className="fl-pill">{analysis.open} to confirm</span>}</div>
+              {analysis.claims.map((c) => (
+                <div key={c.id} className={`rg-claim ${c.state}`}>
+                  <span>{c.sentence}</span>
+                  <span className="fl-muted">Why: {c.why}</span>
+                  {c.state === "open" && !analysis.stale && (
+                    <div className="fl-row" style={{ gap: 8 }}>
+                      <button type="button" className="fl-btn small primary" disabled={busy} onClick={() => onConfirm(c.id)}>Yes</button>
+                      <button type="button" className="fl-btn small" onClick={() => setAsk(ask === c.id ? null : c.id)}>{ask === c.id ? "Hide the assistant" : "No"}</button>
+                    </div>
+                  )}
+                  {c.state === "confirmed" && <span className="fl-muted">✓ You confirmed this.</span>}
+                  {c.state === "corrected" && <span className="fl-muted">✓ Corrected by the assistant after your answer.</span>}
+                  {ask === c.id && (
+                    <>
+                      <span className="fl-muted">Tell the assistant what happens instead; it re-checks and updates the draft.</span>
+                      {frame({ claim: c.id })}
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {analysis.claims.length === 0 && <span className="fl-muted">The assistant checked every hand-over and has nothing to ask.</span>}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** The one sentence to send in the embedded chat, with a copy button and the text selectable when copying is not allowed. */
+function SendHint({ sentence }: { sentence: string }) {
+  const [copied, setCopied] = useState<boolean | undefined>();
+  return (
+    <div className="fl-row" style={{ gap: 8 }}>
+      <span className="fl-muted">Send this in the chat below:</span>
+      <input readOnly className="fl-input rg-send" value={sentence} onFocus={(e) => e.currentTarget.select()} aria-label="Sentence to send" />
+      <button type="button" className="fl-btn small" onClick={() => void copyText(sentence).then(setCopied)}>Copy</button>
+      {copied === true && <span className="fl-muted" role="status">Copied. Paste it into the chat (Ctrl+V) and send.</span>}
+      {copied === false && <span className="fl-muted" role="status">Copying is not allowed here: select the sentence and press Ctrl+C.</span>}
     </div>
   );
 }

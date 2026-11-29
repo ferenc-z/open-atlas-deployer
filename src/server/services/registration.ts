@@ -5,8 +5,8 @@
 // (step 5) in register-publish.ts, which checks with these first and writes with them inside its transaction. The
 // routes (registration-routes.ts) only translate a RegError into HTTP.
 
-import { randomBytes } from "node:crypto";
-import { StoreError, type Actor, type FlowRegistration, type RegistrationDraft, type RegistrationDraftGroup, type RegistrationDraftHandoff, type Store, type WorkerPlace } from "../store.ts";
+import { createHash, randomBytes } from "node:crypto";
+import { StoreError, type Actor, type DraftAnalysis, type DraftClaim, type DraftClaimEdge, type FlowRegistration, type RegistrationDraft, type RegistrationDraftGroup, type RegistrationDraftHandoff, type Store, type WorkerPlace } from "../store.ts";
 import { memberAddresses } from "./skeleton.ts";
 import type { ServiceMember } from "./draft.ts";
 import type { Topology } from "./flowcounts.ts";
@@ -26,9 +26,9 @@ export type RegisterCode =
   | "register/bad-request" | "register/bad-link" | "register/root-group" | "register/unknown-address" | "register/ambiguous-address"
   | "register/group-missing" | "register/executor-old" | "register/executor-offline" | "register/group-taken" | "register/not-found"
   | "register/empty" | "register/not-implemented" | "register/bad-handoff" | "register/port-missing" | "register/module-in-use"
-  | "register/gaps-open" | "register/gate-rejected" | "register/person-only";
+  | "register/gaps-open" | "register/gate-rejected" | "register/person-only" | "register/claims-open" | "register/analysis-stale";
 const STATUS: Record<RegisterCode, 400 | 403 | 404 | 409 | 501 | 503> = {
-  "register/person-only": 403, "register/bad-request": 400, "register/bad-handoff": 400, "register/bad-link": 400, "register/root-group": 400, "register/unknown-address": 400, "register/ambiguous-address": 400,
+  "register/person-only": 403, "register/claims-open": 409, "register/analysis-stale": 409, "register/bad-request": 400, "register/bad-handoff": 400, "register/bad-link": 400, "register/root-group": 400, "register/unknown-address": 400, "register/ambiguous-address": 400,
   "register/group-missing": 404, "register/not-found": 404, "register/port-missing": 404, "register/group-taken": 409, "register/empty": 409, "register/module-in-use": 409,
   "register/gaps-open": 409, "register/gate-rejected": 409,
   "register/executor-old": 503, "register/executor-offline": 503, "register/not-implemented": 501,
@@ -168,6 +168,34 @@ export interface Taken {
 export interface RegisterResult { flow: string; added: RegisteredGroup[]; unchanged: RegisteredGroup[]; revisions: { service: string; revision: number }[]; published: boolean }
 /** A business's place-worker, checked, before it is written (the publish chains with it first, step 5). */
 export interface WorkerPlan { flow: string; schedule: string; worker: string; place: WorkerPlace | null; had: WorkerPlace | null; groupName: string }
+
+// --- the assistant's understanding of a draft (§7.9, owner 2026-11-29: "AI understands, the person confirms") -------
+
+export const STORY_MAX = 4000;
+export const CLAIMS_MAX = 20;
+export const SENTENCE_MAX = 500;
+export const WHY_MAX = 1000;
+const CLAIM_ID = /^cl_[0-9a-f]{12}$/;
+
+/** What an analysis is written against: the draft's groups and told hand-overs. Any change to them makes it stale. */
+export function draftBasis(d: Pick<RegistrationDraft, "groups" | "handoffs">): string {
+  const groups = d.groups.map((g) => `${g.service}\0${g.group.id}`).sort();
+  const handoffs = [...d.handoffs].sort((a, b) => a.id.localeCompare(b.id)).map((h) => [h.id, h.from, h.to, h.quote]);
+  return createHash("sha256").update(JSON.stringify([groups, handoffs])).digest("hex").slice(0, 16);
+}
+
+export interface AnalysisView extends DraftAnalysis { stale: boolean; open: number }
+/** The analysis as the page and the assistant read it: stale (its claims cannot be confirmed) and how many claims wait. */
+export function analysisView(d: RegistrationDraft): AnalysisView | null {
+  const a = d.analysis;
+  if (!a) return null;
+  return { ...a, stale: a.against !== draftBasis(d), open: a.claims.filter((c) => c.state === "open").length };
+}
+
+const text = (v: unknown, max: number, what: string): string => {
+  if (typeof v !== "string" || !v.trim() || v.trim().length > max) throw new RegError("register/bad-request", `${what} is 1 to ${max} characters.`);
+  return v.trim();
+};
 
 /** Whether a told hand-over starts or ends on a group. */
 export const handoffNames = (h: RegistrationDraftHandoff, service: string, group: string) =>
@@ -407,6 +435,75 @@ export class Registrations {
     }
     this.store.putRegistrationDraft({ ...d, handoffs: [...d.handoffs.filter((h) => h.id !== got.handoff!.id), got.handoff!] });
     return { draft: d.id, handoff: got.handoff! };
+  }
+
+  /** explain (§7.9): the assistant writes what it understood of the draft: story (one paragraph; kept when left out and one
+   *  was written before), claims (the whole list: what it is not certain of, each sentence, why, basis, edge?), name? (its
+   *  suggestion). A claim given with the id of an earlier one keeps that id; corrected: true marks it corrected after a
+   *  person's No; otherwise a claim a person confirmed stays confirmed while its sentence is the same, and is open again
+   *  when it changed. Written against the draft's groups and told hand-overs as they are now. */
+  draftExplain(id: unknown, b: Record<string, unknown>, actor: Actor): { draft: string; analysis: AnalysisView } {
+    const d = this.draft(id);
+    const was = d.analysis;
+    const story = b.story === undefined && was ? was.story : text(b.story, STORY_MAX, "story (one paragraph: where the data enters, which groups, where it leaves)");
+    if (!Array.isArray(b.claims) || b.claims.length > CLAIMS_MAX) throw new RegError("register/bad-request", `claims is a list of 0 to ${CLAIMS_MAX} {id?, sentence, why, basis, edge?, corrected?} (only what you are not certain of).`);
+    const name = b.name === undefined || b.name === null ? (b.name === null ? null : was?.name ?? null) : this.checkName(b.name);
+    const seen = new Set<string>();
+    const claims = b.claims.map((raw, i): DraftClaim => {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new RegError("register/bad-request", `claims[${i}] is {id?, sentence, why, basis, edge?, corrected?}.`);
+      const c = raw as Record<string, unknown>;
+      const sentence = text(c.sentence, SENTENCE_MAX, `claims[${i}].sentence`), why = text(c.why, WHY_MAX, `claims[${i}].why`), basis = text(c.basis, WHY_MAX, `claims[${i}].basis (what you checked: ports, counts, processor targets)`);
+      let prev: DraftClaim | undefined;
+      if (c.id !== undefined) {
+        prev = typeof c.id === "string" && CLAIM_ID.test(c.id) ? was?.claims.find((x) => x.id === c.id) : undefined;
+        if (!prev) throw new RegError("register/not-found", `claims[${i}].id: the draft's analysis has no claim ${String(c.id)} (leave id out for a new claim).`);
+        if (seen.has(prev.id)) throw new RegError("register/bad-request", `claims[${i}].id ${prev.id} is given twice.`);
+        seen.add(prev.id);
+      }
+      if (c.corrected !== undefined && typeof c.corrected !== "boolean") throw new RegError("register/bad-request", `claims[${i}].corrected is true or false.`);
+      const edge = this.claimEdge(d, c.edge, i);
+      const state: DraftClaim["state"] = c.corrected === true ? "corrected" : prev && prev.state !== "open" && prev.sentence === sentence ? prev.state : "open";
+      const kept = state === "confirmed" && prev?.confirmedBy ? { confirmedBy: prev.confirmedBy, confirmedAt: prev.confirmedAt! } : {};
+      return { id: prev?.id ?? `cl_${randomBytes(6).toString("hex")}`, sentence, why, basis, ...(edge ? { edge } : {}), state, ...kept };
+    });
+    const analysis: DraftAnalysis = { story, claims, name, against: draftBasis(d), by: actor.id, at: new Date().toISOString() };
+    this.store.setRegistrationDraftAnalysis(d.id, analysis);
+    return { draft: d.id, analysis: analysisView({ ...d, analysis })! };
+  }
+
+  private claimEdge(d: RegistrationDraft, v: unknown, i: number): DraftClaimEdge | undefined {
+    if (v === undefined || v === null) return undefined;
+    if (typeof v !== "object" || Array.isArray(v)) throw new RegError("register/bad-request", `claims[${i}].edge is {from?, to?} (segment ids from the preview), {handoff} (hof_…) or {system}.`);
+    const e = v as Record<string, unknown>, out: DraftClaimEdge = {};
+    for (const k of ["from", "to", "handoff", "system"] as const) {
+      if (e[k] === undefined) continue;
+      if (typeof e[k] !== "string" || !(e[k] as string).trim() || (e[k] as string).length > NAME_MAX) throw new RegError("register/bad-request", `claims[${i}].edge.${k} is a string of 1 to ${NAME_MAX} characters.`);
+      out[k] = (e[k] as string).trim();
+    }
+    if (!Object.keys(out).length) throw new RegError("register/bad-request", `claims[${i}].edge names from, to, handoff or system.`);
+    if (out.handoff && !d.handoffs.some((h) => h.id === out.handoff)) throw new RegError("register/bad-handoff", `claims[${i}].edge.handoff: the draft has no told hand-over ${out.handoff} (declare-handoff first).`);
+    return out;
+  }
+
+  /** A person's Yes to one claim (the assistant's key cannot: the route refuses it). Not on a stale analysis. */
+  draftConfirm(id: unknown, claim: unknown, actor: Actor): { draft: string; claim: string; open: number } {
+    const d = this.draft(id);
+    const view = analysisView(d);
+    if (!view) throw new RegError("register/not-found", "The assistant has not written its understanding of this draft yet.");
+    if (view.stale) throw new RegError("register/analysis-stale", "The groups or hand-overs changed after the assistant wrote this: let it analyze the draft again.");
+    const c = typeof claim === "string" ? d.analysis!.claims.find((x) => x.id === claim) : undefined;
+    if (!c) throw new RegError("register/not-found", `The analysis has no claim ${String(claim)}.`);
+    const claims = d.analysis!.claims.map((x): DraftClaim => (x.id === c.id ? { ...x, state: "confirmed", confirmedBy: actor.id, confirmedAt: new Date().toISOString() } : x));
+    this.store.setRegistrationDraftAnalysis(d.id, { ...d.analysis!, claims });
+    return { draft: d.id, claim: c.id, open: claims.filter((x) => x.state === "open").length };
+  }
+
+  /** Commit's extra rule (§7.9): every claim of an analysis that is not stale is confirmed or corrected. */
+  checkClaims(d: RegistrationDraft) {
+    const view = analysisView(d);
+    if (!view || view.stale || view.open === 0) return;
+    const open = view.claims.filter((c) => c.state === "open");
+    throw new RegError("register/claims-open", `${open.length} of the assistant's claim${open.length > 1 ? "s wait" : " waits"} for a Yes or a No: ${open.slice(0, 3).map((c) => c.sentence).join(" ")}`, { claims: open });
   }
 
   /** declare-handoff's checks over a registration's groups and its told hand-overs (a draft's or a business's): the hand-over

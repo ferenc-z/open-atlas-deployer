@@ -7,13 +7,15 @@
 // person's key, the session, the Assistant's key); the check-up's key cannot write, it only reads. Step 6: a draft
 // may copy a registered business (drafts with flow), and its commit applies the changes; the Assistant's key changes
 // drafts only and never commits or unregisters (register/person-only, 403): a person does that on the page.
+// §7.9 (owner 2026-11-29): explain (draft only) keeps the assistant's understanding of a draft (story, claims, name);
+// confirm (draft, claim; a person only) is a Yes to one claim; commit also waits for every claim of a fresh analysis.
 
 import type { Context, Hono } from "hono";
 import type { Permission, Principal } from "../auth.ts";
 import type { Actor, RegistrationDraft, Store } from "../store.ts";
 import { moduleViews, type RegisterChain } from "./register-chain.ts";
 import type { RegisterPublisher } from "./register-publish.ts";
-import { RegError, Registrations } from "./registration.ts";
+import { analysisView, RegError, Registrations } from "./registration.ts";
 
 type Reject = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 429 | 503, code: string, message: string, details?: string[]) => Response;
 export interface RegistrationRouteDeps {
@@ -27,22 +29,25 @@ export interface RegistrationRouteDeps {
 }
 
 /** Actions that write need a request_id (§7.5): the caller's own string, kept for retries by the MCP layer. */
-const WRITES = new Set(["add", "remove", "rename", "unregister", "commit", "declare-handoff", "place-worker"]);
+const WRITES = new Set(["add", "remove", "rename", "unregister", "commit", "declare-handoff", "place-worker", "explain", "confirm"]);
 /** preview writes nothing (a draft's keeps its result); shared needs a request_id only with commit: true. */
 const ACTIONS = new Set([...WRITES, "preview", "shared"]);
 /** What a draft takes (commit makes it a business). */
-const DRAFTABLE = new Set(["add", "remove", "rename", "declare-handoff", "preview", "place-worker", "commit"]);
+const DRAFTABLE = new Set(["add", "remove", "rename", "declare-handoff", "preview", "place-worker", "commit", "explain", "confirm"]);
+/** §7.9: the assistant's understanding (explain) and a person's Yes to one of its claims (confirm) exist on drafts only. */
+const DRAFT_ONLY = new Set(["explain", "confirm"]);
 
 /** §7.9 (step 6): the Assistant's key changes drafts only; a person commits them on the page (a draft of a business's
  *  changes too), and unregisters. shared with commit stays open to it: the owner agrees in the conversation first. */
 const isAssistant = (p: Principal) => p.via === "service" && p.keyKind !== "checkup";
 function personOnly(action: string, drafted: boolean): RegError | null {
+  if (action === "confirm") return new RegError("register/person-only", "A person confirms the assistant's claims on the page (Yes / No): ask the owner, do not confirm them yourself.");
   if (action === "commit" || action === "unregister") return new RegError("register/person-only", `register ${action} is done by a person on the page${action === "commit" ? " (Register / confirm the changes)" : " (Unregister on the business's page)"}: tell the owner it is ready, do not do it.`);
   if (WRITES.has(action) && !drafted) return new RegError("register/person-only", `Change a registered business through a draft: make one with action draft and flow, change the draft (${action} with draft), and the owner confirms it on the page.`);
   return null;
 }
 
-const draftBody = (d: RegistrationDraft) => ({ draft: d.id, flow: d.flow, createdBy: d.createdBy, name: d.name, groups: d.groups, handoffs: d.handoffs, places: d.places, preview: d.preview, createdAt: d.createdAt, updatedAt: d.updatedAt });
+const draftBody = (d: RegistrationDraft) => ({ draft: d.id, flow: d.flow, createdBy: d.createdBy, name: d.name, groups: d.groups, handoffs: d.handoffs, places: d.places, preview: d.preview, analysis: analysisView(d), createdAt: d.createdAt, updatedAt: d.updatedAt });
 
 export function mountRegistrations(api: Hono, d: RegistrationRouteDeps) {
   // Before /:action, which would take "drafts" for an action.
@@ -110,13 +115,14 @@ export function mountRegistrations(api: Hono, d: RegistrationRouteDeps) {
     if (p instanceof Response) return p;
     if (p.keyKind === "checkup") return d.reject(c, 403, "auth/forbidden", "The check-up's key only reads: it cannot register businesses.");
     const action = c.req.param("action");
-    if (!ACTIONS.has(action)) return d.reject(c, 404, "register/unknown-action", `No action ${action}: preview, commit, add, remove, rename, declare-handoff, place-worker, shared, unregister.`);
+    if (!ACTIONS.has(action)) return d.reject(c, 404, "register/unknown-action", `No action ${action}: preview, commit, add, remove, rename, declare-handoff, place-worker, explain, confirm, shared, unregister.`);
     const raw = await c.req.json().catch(() => null);
     const b = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null) as Record<string, unknown> | null;
     if (!b) return fail(c, new RegError("register/bad-request", "The body is a JSON object."));
     const drafted = b.draft !== undefined;
     if (drafted && b.flow !== undefined) return fail(c, new RegError("register/bad-request", "Give draft or flow, not both: a draft is changed apart from a registered business."));
     if (drafted && !DRAFTABLE.has(action)) return fail(c, new RegError("register/bad-request", `register ${action} takes no draft.`));
+    if (!drafted && DRAFT_ONLY.has(action)) return fail(c, new RegError("register/bad-request", `register ${action} is on a draft: give draft (rgd_…).`));
     const refused = isAssistant(p) ? personOnly(action, drafted) : null;
     if (refused) return fail(c, refused);
     const needsId = WRITES.has(action) || (action === "shared" && b.commit === true);
@@ -135,6 +141,8 @@ export function mountRegistrations(api: Hono, d: RegistrationRouteDeps) {
           case "remove": return c.json(d.registrations.draftRemove(b.draft, b.groups));
           case "rename": return c.json(d.registrations.draftRename(b.draft, b.name));
           case "place-worker": return c.json(d.registrations.placeWorker({ draft: b.draft }, b, actor));
+          case "explain": return c.json(d.registrations.draftExplain(b.draft, b, actor));
+          case "confirm": return c.json(d.registrations.draftConfirm(b.draft, b.claim, actor));
           default: return c.json(d.registrations.draftDeclareHandoff(b.draft, b, actor));
         }
       }

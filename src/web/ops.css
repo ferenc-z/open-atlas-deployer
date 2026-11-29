@@ -202,6 +202,20 @@ dialog.ops-dialog .err { padding: 10px 12px; border-radius: 8px; background: #FD
 .ops .rg-box.stuck { border-color: #C98A1B; }
 .ops .rg-box.gap { border: 1px dashed #BA7517; background: #FFFBF2; color: #854F0B; }
 .ops .rg-gapq { border-top: 1px solid #EFEFEA; padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+/* Step 2 with the assistant (7.9, owner 2026-11-29): story, simple path, claims to confirm. */
+.ops .rg-ai { display: flex; flex-direction: column; gap: 10px; }
+.ops .rg-story { margin: 0; font-size: 15px; line-height: 1.7; }
+.ops .rg-stop { display: inline-flex; flex-direction: column; gap: 4px; }
+.ops .rg-box.out { border-style: dashed; background: transparent; color: #555; }
+.ops .rg-arrow { color: #888; }
+.ops .rg-arrow.unsure { color: #BA7517; font-weight: 700; }
+.ops .rg-stale { color: #854F0B; }
+.ops .rg-claims { display: flex; flex-direction: column; gap: 8px; }
+.ops .rg-claim { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 2px solid #C98A1B; background: #FFFBF2; border-radius: 10px; font-size: 14px; line-height: 1.6; }
+.ops .rg-claim.confirmed, .ops .rg-claim.corrected { border: 1px solid #DDD; background: #FAFAF8; }
+.ops .rg-send { flex: 1 1 260px; font-family: ui-monospace, monospace; font-size: 13px; }
+.ops .rg-manual > summary { cursor: pointer; color: #555; }
+.ops .rg-manual-body { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }
 @media (max-width: 600px) { .ops .rg-step { padding: 14px; } }
 .fl .bz-draft { display: flex; flex-direction: column; gap: 10px; border: 2px solid #C98A1B; background: #FFFBF2; font-size: 15px; line-height: 1.6; }
 

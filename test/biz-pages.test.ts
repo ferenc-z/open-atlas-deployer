@@ -2,9 +2,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeBizClient } from "../src/web/biz-client.ts";
-import type { BusinessRow, Preview } from "../src/web/biz-types.ts";
+import type { BusinessRow, Preview, RegAnalysis, RegClaim } from "../src/web/biz-types.ts";
 import type { RegDraft } from "../src/web/biz-types.ts";
-import { draftChanges, isIncoming, moduleRow, previewStale, refusalOf, businessFilter, canRegister, chainOf, countByLight, edgeText, groupProblems, groupsLine, handoffOf, parseLinks, sortBusinesses, summaryOf } from "../src/web/biz-view.ts";
+import { aiPath, analyzeSentence, claimsSettled, draftChanges, isIncoming, moduleRow, previewStale, refusalOf, businessFilter, canRegister, chainOf, countByLight, edgeText, groupProblems, groupsLine, handoffOf, parseLinks, sortBusinesses, summaryOf } from "../src/web/biz-view.ts";
 
 test("client: the pages' calls go to the registration routes, a write carries a request id", async () => {
   const seen: { method: string; path: string; body: unknown }[] = [];
@@ -141,4 +141,29 @@ test("modules: a row says what goes in and out, its own health, and who uses it 
   const m = { id: "shm_1", name: "校验", groups: [{ service: "n112", group: { id: "g", name: "validate" } }], segments: [], entries: [{ id: "e", text: "S2S 端口 in" }], exits: [{ id: "x", text: "MQ ok" }], health: { light: "ok" as const, minutes: 60, flowfilesIn: 3, flowfilesOut: 3, text: "进 3 出 3" }, createdBy: "u", updatedAt: "" };
   assert.deepEqual(moduleRow(m), { id: "shm_1", name: "校验", service: "n112", ports: "In: S2S 端口 in · Out: MQ ok", light: "healthy", health: "进 3 出 3" });
   assert.deepEqual(moduleRow(m, { ...m, users: [{ flow: "flw_1", name: "订单", via: [] }] }).usedBy, [{ id: "flw_1", name: "订单" }]);
+});
+
+test("register with the assistant (7.9): the sentence to send, the claims Register waits for, the arrows a claim is about", async () => {
+  const seen: unknown[] = [];
+  const client = makeBizClient((async (method: string, path: string, body?: unknown) => { seen.push({ method, path, body }); return {}; }) as never, () => "req-1");
+  await client.confirmClaim("rgd_1", "cl_1");
+  assert.deepEqual(seen, [{ method: "POST", path: "registrations/confirm", body: { draft: "rgd_1", claim: "cl_1", request_id: "req-1" } }]);
+  assert.equal(analyzeSentence("rgd_0123456789ab"), "Analyze registration draft rgd_0123456789ab");
+
+  const claim = (over: Partial<RegClaim>): RegClaim => ({ id: "cl_1", sentence: "s", why: "w", basis: "b", state: "open", ...over });
+  const analysis = (over: Partial<RegAnalysis>): RegAnalysis => ({ story: "x", claims: [], name: null, by: "a", at: "t", stale: false, open: 0, ...over });
+  assert.equal(claimsSettled(null), true, "no analysis: the engine's rules only");
+  assert.equal(claimsSettled(analysis({ claims: [claim({})], open: 1 })), false);
+  assert.equal(claimsSettled(analysis({ claims: [claim({})], open: 1, stale: true })), true, "an out-of-date analysis holds nothing up");
+
+  const p: Preview = { ...preview, entries: [{ segment: "s1", label: "SFTP" }], exits: [], gaps: [] };
+  const handoffs = [{ id: "hof_1", from: { service: "n192", group: "3", component: "p1" }, to: { system: "ERP" }, quote: "q", declaredBy: "a", declaredAt: "t" }];
+  const marks = (a: RegAnalysis | null) => aiPath(p, a, handoffs).map((s) => `${s.key}${s.unsure ? "?" : ""}`);
+  assert.deepEqual(marks(null), ["in", "l0", "l1", "l2"]);
+  assert.deepEqual(marks(analysis({ claims: [claim({ edge: { from: "s2", to: "s3" } })], open: 1 })), ["in", "l0", "l1", "l2?"]);
+  assert.deepEqual(marks(analysis({ claims: [claim({ edge: { handoff: "hof_1" } })], open: 1 })), ["in", "l0", "l1", "l2", "out?"], "a hand-over to outside NiFi draws its end");
+  assert.deepEqual(marks(analysis({ claims: [claim({ edge: { from: "s1" } })], open: 1 })), ["in", "l0", "l1?", "l2"]);
+  assert.deepEqual(marks(analysis({ claims: [claim({ edge: { from: "s2", to: "s3" }, state: "confirmed" })] })), ["in", "l0", "l1", "l2"], "a confirmed claim has no ?");
+  const stops = aiPath(p, null, handoffs);
+  assert.deepEqual([stops[0]!.boxes[0]!.outside, stops[1]!.boxes[0]!.outside], [true, false], "outside ends dashed, the groups solid");
 });

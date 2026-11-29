@@ -2,7 +2,7 @@
 
 import { LIGHT_ORDER } from "../server/services/ops-types.ts";
 import type { Light } from "../server/services/ops-types.ts";
-import type { BusinessRow, EdgeKindP, GapKind, HandoffInput, LinkInput, ModuleDetail, ModuleView, Preview, PreviewEdge, PreviewGap, PreviewSegment, RegDraft, RegistrationInfo, SharedModuleRow } from "./biz-types.ts";
+import type { BusinessRow, EdgeKindP, GapKind, HandoffInput, LinkInput, ModuleDetail, ModuleView, Preview, PreviewEdge, PreviewGap, PreviewSegment, RegAnalysis, RegDraft, RegDraftHandoff, RegistrationInfo, SharedModuleRow } from "./biz-types.ts";
 
 // ---- The Businesses page ----
 
@@ -101,6 +101,45 @@ export function groupProblems(p: Preview): string[] {
 
 /** Registering waits for every question to be answered, every group to be usable, and a name. */
 export const canRegister = (p: Preview | undefined, name: string): boolean => p !== undefined && p.segments.length > 0 && p.gaps.length === 0 && groupProblems(p).length === 0 && name.trim() !== "";
+
+// ---- Step 2 with the assistant (business-registration.md 7.9, owner 2026-11-29: "AI understands, the person confirms") ----
+
+/** The sentence the person sends in the embedded chat (the embed cannot send or prefill it yet). */
+export const analyzeSentence = (draft: string): string => `Analyze registration draft ${draft}`;
+
+/** Register also waits for every claim of an analysis that is not out of date (the server checks the same). */
+export const claimsSettled = (a: RegAnalysis | null | undefined): boolean => !a || a.stale || a.open === 0;
+
+export interface PathStop { key: string; boxes: { label: string; outside: boolean; shared: boolean; title?: string }[]; unsure: boolean }
+
+/** The simple path of the assistant's view: where the data enters (dashed), the groups column by column (solid), where it
+ *  leaves (dashed). `unsure` on a stop: the arrow into it is one an open claim is about (drawn with "?"). */
+export function aiPath(p: Preview, a: RegAnalysis | null | undefined, handoffs: RegDraftHandoff[]): PathStop[] {
+  const segs = (service: string, group: string) => p.segments.filter((s) => s.service === service && s.group.id === group).map((s) => s.id);
+  const into = new Set<string>(), outOf = new Set<string>();
+  let toOutside = false;
+  for (const c of a && !a.stale ? a.claims.filter((x) => x.state === "open") : []) {
+    const e = c.edge;
+    if (!e) continue;
+    const h = e.handoff ? handoffs.find((x) => x.id === e.handoff) : undefined;
+    const from = e.from ? [e.from] : h ? segs(h.from.service, h.from.group) : [];
+    const to = e.to ? [e.to] : h && "group" in h.to ? segs(h.to.service, h.to.group) : [];
+    to.forEach((t) => into.add(t));
+    if (!to.length && (e.system || (h && "system" in h.to))) toOutside = true;
+    else if (!to.length) from.forEach((f) => outOf.add(f));
+  }
+  const stops: PathStop[] = [];
+  if (p.entries.length) stops.push({ key: "in", boxes: p.entries.map((e) => ({ label: e.label, outside: true, shared: false })), unsure: false });
+  const chain = chainOf(p);
+  chain.forEach((layer, i) => stops.push({
+    key: `l${i}`, unsure: layer.segments.some((s) => into.has(s.id)),
+    boxes: layer.segments.map((s) => ({ label: s.group.name, outside: false, shared: s.role === "shared", title: s.service })),
+  }));
+  if (p.exits.length || toOutside) stops.push({ key: "out", boxes: p.exits.length ? p.exits.map((e) => ({ label: e.label, outside: true, shared: false })) : [{ label: "Outside NiFi", outside: true, shared: false }], unsure: toOutside });
+  // A claim that names only where the data leaves from is about the arrow after that column.
+  stops.forEach((s, i) => { if (i > 0 && stops[i - 1]!.key.startsWith("l") && !s.unsure) s.unsure = chain[Number(stops[i - 1]!.key.slice(1))]!.segments.some((x) => outOf.has(x.id)); });
+  return stops;
+}
 
 /** A gap where the group has no known source (its data comes in from somewhere the person must say); the others are about where data goes out: an exit nobody receives, an S2S or MQ nobody takes. */
 export const isIncoming = (kind: GapKind): boolean => kind === "entry-unregistered" || kind === "disconnected";

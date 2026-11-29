@@ -10,6 +10,20 @@ the section of this file under `## <version>`. A version with a `-` (such as `0.
 - Register a business is one column of three steps (paste the links, answer the gaps on the business path, name and
   register); the first two steps work without the AI, and the assistant is an optional button under each gap.
   Groups can be taken out of the draft again (`removeGroups`).
+- Register step 2 is "How this business runs": the assistant analyzes the draft in the embedded Workbench chat (the page
+  shows the sentence to send and a copy button) and writes back a story, a simple path, the claims it is not sure of and
+  a suggested name (`register explain`; drafts get an `analysis`, stale once the groups or hand-overs change). The person
+  answers each claim Yes (`POST /api/registrations/confirm`, a person only) or No (the chat opens under the claim);
+  Register also waits for every claim of an analysis that is not stale (`register/claims-open`). The engine's path and
+  gap cards stay under "Without the assistant" (shown directly when the assistant is not there).
+
+### After upgrading
+
+- [ ] OMA: republish the Deploy Assistant (Skill `nifi-ops` and prompt `agents/deploy-assistant.md`: analyze a
+  registration draft and write it back with `register explain` (story, claims, name), hand-overs it verified recorded
+  with `declare-handoff` as claims, a No re-checked and written back with `corrected: true`). Run
+  `bin/publish-assistant.ts` against this environment's OMA, then point `DEPLOYER_OMA_AGENT` and the Workbench Business
+  Agent "Deploy Assistant" at the new agent.
 
 ## 0.3.0-rc.20
 

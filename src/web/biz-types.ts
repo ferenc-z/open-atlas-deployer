@@ -60,7 +60,22 @@ export interface RegDraft {
   places: { schedule: string; worker: string; service: string | null; group: string | null; quote: string }[];
   /** The last preview the chaining made; null until the AI (or the page) asks for one. */
   preview: Preview | null;
+  /** What the assistant understood of the draft (register explain); null until it wrote one. */
+  analysis?: RegAnalysis | null;
   createdAt: string; updatedAt: string;
+}
+/** One thing the assistant is not certain of: the person says Yes (confirm) or No (tells the assistant, which corrects it). */
+export interface RegClaim {
+  id: string; sentence: string; why: string; basis: string;
+  edge?: { from?: string; to?: string; handoff?: string; system?: string };
+  state: "open" | "confirmed" | "corrected";
+}
+export interface RegAnalysis {
+  story: string; claims: RegClaim[]; name: string | null; by: string; at: string;
+  /** The groups or told hand-overs changed after it was written: its claims cannot be confirmed; analyze again. */
+  stale: boolean;
+  /** Claims still waiting for a Yes or a No. */
+  open: number;
 }
 
 export interface Revisions { service: string; revision: number }
