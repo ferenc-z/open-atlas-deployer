@@ -101,14 +101,17 @@ export function pageContext(environment: string | undefined, page: string, extra
 }
 
 /** Workbench's embedded chat (one iframe) with the page context sent to it and the page's host operations answered. The Ask AI
- *  drawer and the Register page's left column are both this: the same chat (same key), put in a different place. `onState`
+ *  drawer and the Register page are both this: the drawer the environment's one chat, the Register page one chat per draft (`conversation`). `onState`
  *  says whether the chat has said "ready" (loading), or has not after 10 seconds (slow: unreachable, or a certificate this
  *  browser does not trust), so a page can fall back to something that works without it. */
-export function AssistantFrame({ workbenchUrl, environment, context, actions, onState }: { workbenchUrl: string; environment?: string; context: Record<string, string>; actions: HostActions; onState?: (state: "loading" | "ready" | "slow") => void }) {
+export function AssistantFrame({ workbenchUrl, environment, context, actions, onState, conversation, ask }: { workbenchUrl: string; environment?: string; context: Record<string, string>; actions: HostActions; onState?: (state: "loading" | "ready" | "slow") => void; conversation?: string; ask?: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const base = new URL(workbenchUrl, window.location.href);
   const origin = base.origin;
-  const src = new URL(`embed/chat?app=deployer&key=${encodeURIComponent(`env:${environment ?? "unknown"}`)}&title=${encodeURIComponent(`Deployer ${(environment ?? "").toUpperCase()}`)}`, base.href.endsWith("/") ? base.href : `${base.href}/`).href;
+  // 2026-11-29: a conversation of its own (e.g. one per registration draft) instead of the environment's one chat. Workbench
+  // keys are "<prefix>:<[A-Za-z0-9_.-]{1,64}>", so the parts are joined with dots.
+  const key = `env:${[environment ?? "unknown", conversation].filter(Boolean).join(".").replace(/[^A-Za-z0-9_.-]/gu, "-").slice(0, 60)}`;
+  const src = new URL(`embed/chat?app=deployer&key=${encodeURIComponent(key)}&title=${encodeURIComponent(`Deployer ${(environment ?? "").toUpperCase()}`)}`, base.href.endsWith("/") ? base.href : `${base.href}/`).href;
   const contextKey = JSON.stringify(context);
   // Workbench drops any message without the protocol version (docs/app-chat-embed: "messages all carry v: 1").
   const send = (message: Record<string, unknown>) => frame.current?.contentWindow?.postMessage({ v: 1, ...message }, origin);
@@ -122,7 +125,7 @@ export function AssistantFrame({ workbenchUrl, environment, context, actions, on
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (e.origin !== origin || e.source !== frame.current?.contentWindow || typeof e.data?.type !== "string") return;
-      if (e.data.type === "workbench-chat:ready") { setReady(true); send({ type: "workbench-chat:context", pageContext: context }); }
+      if (e.data.type === "workbench-chat:ready") { setReady(true); send({ type: "workbench-chat:context", pageContext: context }); if (ask) send({ type: "workbench-chat:ask", text: ask }); }
       if (e.data.type === "workbench-chat:action") {
         const { id, operation, payload } = e.data as { id: string; operation: string; payload: Payload };
         runHostOperation(String(operation), payload ?? {}, actions).then((r) => send({ type: "workbench-chat:action-result", id, ...r }));
@@ -130,8 +133,10 @@ export function AssistantFrame({ workbenchUrl, environment, context, actions, on
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [origin, actions, contextKey]);
+  }, [origin, actions, contextKey, ask]);
   useEffect(() => { send({ type: "workbench-chat:context", pageContext: context }); }, [contextKey]);
+  // The question the page wants asked goes into the chat box (workbench-chat:ask); the person presses send.
+  useEffect(() => { if (ready && ask) send({ type: "workbench-chat:ask", text: ask }); }, [ask]);
   return (
     <>
       {!ready && slow && (

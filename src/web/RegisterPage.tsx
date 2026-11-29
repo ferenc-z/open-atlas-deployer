@@ -161,7 +161,7 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
           )}
           {canAsk && id && askGap === g.id && (
             <div className="rg-frame">
-              <AssistantFrame workbenchUrl={workbenchUrl} {...(environment ? { environment } : {})} context={pageContext(environment, "register", { draft: id, gap: g.id })} actions={actions} />
+              <AssistantFrame workbenchUrl={workbenchUrl} {...(environment ? { environment } : {})} conversation={`register.${id}`} context={pageContext(environment, "register", { draft: id, gap: g.id })} actions={actions} />
             </div>
           )}
         </div>
@@ -217,7 +217,7 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
           {canAsk && id && step1 && !done && (
             <Understanding draft={id} analysis={analysis} preview={preview} handoffs={draft!.handoffs} busy={busy} ask={ask} setAsk={setAsk}
               onConfirm={(claim) => void change(() => biz.confirmClaim(id, claim))}
-              frame={(extra) => <div className="rg-frame"><AssistantFrame workbenchUrl={workbenchUrl} {...(environment ? { environment } : {})} context={pageContext(environment, "register", { draft: id, ...extra })} actions={actions} /></div>} />
+              frame={(extra, question) => <div className="rg-frame"><AssistantFrame workbenchUrl={workbenchUrl} {...(environment ? { environment } : {})} conversation={`register.${id}`} ask={question} context={pageContext(environment, "register", { draft: id, ...extra })} actions={actions} /></div>} />
           )}
           {preview && canAsk && (
             <details className="rg-manual" open={manual} onToggle={(e) => setManual(e.currentTarget.open)}>
@@ -256,11 +256,12 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
 
 /** Step 2 with the assistant (7.9, owner 2026-11-29): the assistant reads the draft in the embedded Workbench chat and writes
  *  back what it understood (register explain); the page shows its story, a simple path and the claims it is not sure of,
- *  each answered Yes (confirm) or No (the chat opens under it, the assistant re-checks and rewrites the draft). The embed
- *  cannot send or prefill a message yet, so the sentence to send is shown with a copy button. */
+ *  each answered Yes (confirm) or No (the chat opens under it, the assistant re-checks and rewrites the draft). Each draft
+ *  has a Workbench conversation of its own (key env:<env>.register.<draft>); the question goes into the chat box
+ *  (workbench-chat:ask) and the person presses send (the embed cannot send by itself), with a copy button as fallback. */
 function Understanding({ draft, analysis, preview, handoffs, busy, ask, setAsk, onConfirm, frame }: {
   draft: string; analysis: RegAnalysis | null; preview: Preview | undefined; handoffs: RegDraftHandoff[]; busy: boolean;
-  ask: string | null; setAsk: (v: string | null) => void; onConfirm: (claim: string) => void; frame: (extra: Record<string, string>) => ReactNode;
+  ask: string | null; setAsk: (v: string | null) => void; onConfirm: (claim: string) => void; frame: (extra: Record<string, string>, question: string) => ReactNode;
 }) {
   const analyzing = ask === "analyze";
   const startButton = (label: string) => <button type="button" className={`fl-btn${analysis ? " small" : " primary"}`} onClick={() => setAsk(analyzing ? null : "analyze")}>{analyzing ? "Hide the assistant" : label}</button>;
@@ -285,7 +286,7 @@ function Understanding({ draft, analysis, preview, handoffs, busy, ask, setAsk, 
         </div>
       )}
       {analyzing && <SendHint sentence={analyzeSentence(draft)} />}
-      {analyzing && frame({})}
+      {analyzing && frame({}, analyzeSentence(draft))}
       {analysis && (
         <>
           <p className="rg-story">{analysis.story}</p>
@@ -318,7 +319,7 @@ function Understanding({ draft, analysis, preview, handoffs, busy, ask, setAsk, 
                   {ask === c.id && (
                     <>
                       <span className="fl-muted">Tell the assistant what happens instead; it re-checks and updates the draft.</span>
-                      {frame({ claim: c.id })}
+                      {frame({ claim: c.id }, `About ${c.id} ("${c.sentence.slice(0, 120)}"): `)}
                     </>
                   )}
                 </div>
@@ -337,7 +338,7 @@ function SendHint({ sentence }: { sentence: string }) {
   const [copied, setCopied] = useState<boolean | undefined>();
   return (
     <div className="fl-row" style={{ gap: 8 }}>
-      <span className="fl-muted">Send this in the chat below:</span>
+      <span className="fl-muted">It is in the chat box below: press send. If the box is empty, copy it:</span>
       <input readOnly className="fl-input rg-send" value={sentence} onFocus={(e) => e.currentTarget.select()} aria-label="Sentence to send" />
       <button type="button" className="fl-btn small" onClick={() => void copyText(sentence).then(setCopied)}>Copy</button>
       {copied === true && <span className="fl-muted" role="status">Copied. Paste it into the chat (Ctrl+V) and send.</span>}
