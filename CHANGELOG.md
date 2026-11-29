@@ -16,6 +16,9 @@ the section of this file under `## <version>`. A version with a `-` (such as `0.
   answers each claim Yes (`POST /api/registrations/confirm`, a person only) or No (the chat opens under the claim);
   Register also waits for every claim of an analysis that is not stale (`register/claims-open`). The engine's path and
   gap cards stay under "Without the assistant" (shown directly when the assistant is not there).
+- `bin/publish-assistant.ts` no longer takes `OMA_CONTEXT_WINDOW_TOKENS` / `OMA_CONTEXT_OUTPUT_TOKENS`: a model's
+  context and compaction are OMA's to manage, not the agent's. The assistant's Skill keeps a registration analysis small
+  instead (the preview first, at most 8 narrow look / trace calls).
 
 ### After upgrading
 
