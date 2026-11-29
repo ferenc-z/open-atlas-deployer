@@ -3,6 +3,14 @@
 A tag `v<version>` publishes the image and the GitHub release (`.github/workflows/release.yml`); the release notes are
 the section of this file under `## <version>`. A version with a `-` (such as `0.1.0-rc.1`) is a pre-release.
 
+## Unreleased
+
+- A certificate version whose truststore does not trust the certificate in use is no longer refused when making its
+  draft: a cluster changes with the whole cluster stopped, a standalone instance has no other nodes (a notice only).
+- Register a business is one column of three steps (paste the links, answer the gaps on the business path, name and
+  register); the first two steps work without the AI, and the assistant is an optional button under each gap.
+  Groups can be taken out of the draft again (`removeGroups`).
+
 ## 0.3.0-rc.20
 
 - A removed service's id can be taken over again: the new service starts clean, the removed one's rows (revisions,

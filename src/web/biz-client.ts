@@ -23,6 +23,8 @@ export interface BizClient {
   discardDraft(id: string): Promise<{ discarded: string }>;
   /** The fallback's calls (no AI): the AI does the same through the `register` verb. */
   addLinks(draft: string, links: LinkInput[]): Promise<unknown>;
+  /** Takes groups out of a draft (the hand-overs that name them go too). */
+  removeGroups(draft: string, groups: { service: string; group: string }[]): Promise<unknown>;
   preview(draft: string): Promise<unknown>;
   declareHandoff(draft: string, handoff: HandoffInput): Promise<unknown>;
   placeWorker(draft: string, place: { schedule: string; worker: string; quote: string; group?: { service: string; group: string }; outside?: boolean }): Promise<unknown>;
@@ -50,6 +52,7 @@ export function makeBizClient(call: Call, newId: () => string = requestId): BizC
     draftsOf: (flow) => call("GET", `registrations/drafts?flow=${enc(flow)}`),
     discardDraft: (id) => call("DELETE", `registrations/drafts/${enc(id)}`),
     addLinks: (draft, links) => write("add", { draft, links }),
+    removeGroups: (draft, groups) => write("remove", { draft, groups }),
     preview: (draft) => call("POST", "registrations/preview", { draft }),
     declareHandoff: (draft, handoff) => write("declare-handoff", { draft, ...handoff }),
     placeWorker: (draft, place) => write("place-worker", { draft, ...place }),

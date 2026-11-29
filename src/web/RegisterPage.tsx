@@ -1,20 +1,24 @@
-// Screen 3 (prototype Register.dc.html, S39; replaces the old "confirm the flows" page): register a business. The page makes a
-// registration draft when it opens (business-registration.md 7.9). On the left the Deploy Assistant is embedded and always
-// there (the same chat as the Ask AI drawer; its page context carries the draft id): the person gives it the links, it adds
-// the groups to the draft, asks about what it cannot connect and writes the answers down as handoffs. On the right the page
-// reads the draft every 2 seconds and draws how the groups connect from the draft's preview. Register is the person's click
-// (the assistant never commits). When the assistant cannot be reached, the left column says so and keeps the first version's
-// question cards, which work on the draft directly, so a business can be registered without the AI.
+// Screen 3 (prototype Register-v2.html, owner-approved 2026-11-29; replaces the left-chat / right-graph layout of
+// Register.dc.html): register a business, in one column and three steps from top to bottom. The page makes a registration
+// draft when it opens (business-registration.md 7.9) and reads it every 2 seconds, so what the assistant changes shows up.
+//   1. Paste the NiFi links of the business's groups: "Read the links" adds them to the draft directly (no AI); refusals
+//      show next to the step; the groups found are listed (and can be taken out again).
+//   2. Business path: the chain drawn from the draft's preview, gaps as dashed boxes; below it each gap as a question card
+//      that works on the draft directly (handoff / place-worker / add the neighbour). Under each gap an optional "Ask the
+//      assistant about this gap" opens the embedded Deploy Assistant (same chat as the Ask AI drawer; its page context
+//      carries the draft id and the gap id). Without the assistant the button is not there: everything is possible without AI.
+//   3. Name and register: the person's click (the assistant never commits).
+// Steps 2 and 3 are dimmed and inert until the step before is done (1: the draft has a group; 2: the preview has no gap);
+// a done step's number turns into a check mark.
 // Fixed text is English; the sentences about the groups come from the server and the AI.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { biz } from "./biz-data.ts";
 import { ApiError } from "./api.ts";
-import { AssistantFrame, pageContext, TryAsking, type HostActions } from "./Assistant.tsx";
+import { AssistantFrame, pageContext, type HostActions } from "./Assistant.tsx";
 import { AiMissing } from "./Setup.tsx";
-import { canRegister, chainOf, edgeLook, edgeText, groupProblems, handoffOf, isIncoming, parseLinks, previewStale, refusalOf, summaryOf, type GapAnswer } from "./biz-view.ts";
-import type { CommitResult, Preview, PreviewGap, PreviewSegment, RegDraft } from "./biz-types.ts";
-import { SUGGESTIONS } from "./ask-ai.ts";
+import { canRegister, chainOf, edgeText, groupProblems, handoffOf, isIncoming, parseLinks, previewStale, refusalOf, type GapAnswer } from "./biz-view.ts";
+import type { CommitResult, Preview, PreviewGap, RegDraft } from "./biz-types.ts";
 import { copyText } from "./clipboard.ts";
 import { businessesHref, flowHref } from "./flow-routes.ts";
 import "./ops.css";
@@ -30,17 +34,22 @@ const remember = (id: string | null) => { try { if (id) sessionStorage.setItem(S
 /** Who the page re-reads the picture for: the groups, the told hand-overs and the placed workers a preview was not made from. */
 const sigOf = (d: RegDraft) => [d.groups.map((g) => g.group.id).sort().join(","), d.handoffs.map((h) => h.id).sort().join(","), d.places.map((p) => `${p.schedule}/${p.worker}`).sort().join(",")].join("|");
 
+const off = (is: boolean) => (is ? ({ inert: "", "aria-disabled": true } as object) : {});
+const Num = ({ n, ok }: { n: number; ok: boolean }) => <span className={`rg-n${ok ? " ok" : ""}`} aria-label={ok ? `Step ${n} done` : `Step ${n}`}>{ok ? "✓" : n}</span>;
+
 export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { workbenchUrl: string; environment?: string; actions: HostActions; canAsk: boolean }) {
   const [draft, setDraft] = useState<RegDraft | undefined>();
   const [name, setName] = useState("");
   const typed = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [linkText, setLinkText] = useState("");
+  const [linkError, setLinkError] = useState("");
+  const [askGap, setAskGap] = useState<string | null>(null);
   // The poll's own trouble (the draft expired, the server is away): kept apart so a good read does not wipe an action's error.
   const [pollError, setPollError] = useState("");
   const [refusal, setRefusal] = useState<ReturnType<typeof refusalOf> | undefined>();
   const [done, setDone] = useState<CommitResult | undefined>();
-  const [frame, setFrame] = useState<"loading" | "ready" | "slow">("loading");
   const started = useRef(false);
   const lastSig = useRef("");
   const id = draft?.draft;
@@ -60,7 +69,7 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
     (old ? biz.draft(old).then((d) => (d.flow ? undefined : d), () => undefined) : Promise.resolve(undefined)).then((d) => { if (d) { setDraft(d); if (d.name) setName(d.name); } else void begin(); });
   }, [begin]);
 
-  // The right side follows the draft: every 2 seconds, and at once after something the page itself did.
+  // The page follows the draft: every 2 seconds, and at once after something the page itself did.
   const refresh = useCallback(async () => {
     if (!id) return;
     try { adopt(await biz.draft(id)); setPollError(""); } catch (e) { setPollError(e instanceof ApiError && e.status === 404 ? "This draft is gone (drafts are kept for a day). Start over." : reasonOf(e)); }
@@ -71,7 +80,7 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
     return () => clearInterval(t);
   }, [id, done, refresh]);
   // The picture is made from the groups and hand-overs the draft has now: when the assistant changed them and has not read
-  // them again, the page asks for a read itself (once per change), so the right side never shows an older chain.
+  // them again, the page asks for a read itself (once per change), so the path never shows an older chain.
   useEffect(() => {
     if (!draft || done || busy || draft.groups.length === 0) return;
     const sig = sigOf(draft);
@@ -82,6 +91,19 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
     setError("");
     void biz.preview(draft.draft).then(refresh, (e) => setError(reasonOf(e)));
   }, [draft, done, busy, refresh]);
+
+  /** One change to the draft; the page then reads how it connects (the effect above) and the path follows. */
+  const change = async (work: () => Promise<unknown>, fail: (m: string) => void = setError): Promise<boolean> => {
+    setBusy(true); fail("");
+    try { await work(); await refresh(); return true; } catch (e) { fail(reasonOf(e)); return false; } finally { setBusy(false); }
+  };
+  const readLinks = async () => {
+    if (!draft) return;
+    if (!linkText.trim()) return setLinkError("Paste at least one link first.");
+    const fresh = parseLinks(linkText, draft.groups.flatMap((g) => (g.link ? [g.link] : [])));
+    if (fresh.length === 0) return setLinkError("Those links are already in.");
+    if (await change(() => biz.addLinks(draft.draft, fresh), setLinkError)) setLinkText("");
+  };
 
   const preview = draft?.preview ?? undefined;
   const register = async () => {
@@ -99,109 +121,104 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
   };
   const startOver = async () => {
     const old = draft?.draft;
-    setDone(undefined); setRefusal(undefined); setDraft(undefined);
+    setDone(undefined); setRefusal(undefined); setDraft(undefined); setLinkText(""); setLinkError(""); setAskGap(null);
     if (old) await biz.discardDraft(old).catch(() => undefined);
     await begin();
   };
 
   const chain = useMemo(() => (preview ? chainOf(preview) : []), [preview]);
   const problems = preview ? groupProblems(preview) : [];
-  const gapSegments = new Set(preview?.gaps.map((g) => g.segment));
   const stale = draft ? previewStale(draft) : false;
-  const showFallback = !canAsk || frame === "slow";
+  const step1 = (draft?.groups.length ?? 0) > 0;
+  const step2 = step1 && preview !== undefined && preview.gaps.length === 0;
+  const services = [...new Set(draft?.groups.map((g) => g.service) ?? [])];
   return (
     <div className="fl ops ops-wide">
       <a href={businessesHref()}>← All businesses</a>
-      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-        <h1 style={{ fontSize: 28 }}>Register a business</h1>
-        <p className="fl-lead">Give the assistant the links of the process groups your business uses; they can be on different machines. It strings them together by the canvas connections, S2S, the schedule definitions and the registered shared modules, and asks you about what it cannot connect. Registering starts the monitoring; nobody has to approve it.</p>
-      </div>
+      <div className="rg-page">
+        <div style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap" }}>
+          <h1 style={{ fontSize: 28, margin: 0 }}>Register a business</h1>
+          <span className="fl-muted">Registering starts the monitoring; nobody has to approve it.</span>
+          <button type="button" className="fl-linkbtn" style={{ marginLeft: "auto" }} onClick={() => void startOver()}>Start over</button>
+        </div>
+        {/* Registering deletes the draft: a read that was on its way then answers 404, which is no error any more. */}
+        {pollError && !done && <p className="fl-error" style={{ margin: 0 }}>{pollError}</p>}
+        {!draft && !error && <div className="bz-empty" style={{ textAlign: "center" }}>Opening a draft…</div>}
 
-      <div className="rg-cols">
-        <section aria-label="Registering" className="rg-chat">
-          <div className="rg-chat-head">
-            <span style={{ fontSize: 16, fontWeight: 700 }}>Register</span>
-            <span className="fl-muted">A new business · talk to the assistant here; the picture on the right follows what you agree</span>
+        <section className="rg-step" aria-label="Paste the links">
+          <div className="rg-step-head"><Num n={1} ok={step1} /><b>Paste the NiFi links of the business's groups</b></div>
+          <label htmlFor="rg-links" className="fl-muted">One link per line; they can be on different machines. If Deployer cannot place an address, add <code>service=&lt;service id&gt;</code> after that link.</label>
+          <textarea id="rg-links" className="fl-input rg-links" rows={3} value={linkText} disabled={busy || !!done} onChange={(e) => { setLinkText(e.target.value); setLinkError(""); }} placeholder={"https://nifi-a1.corp:8443/nifi/#/process-groups/…\nhttps://nifi-b2.corp:8443/nifi/?processGroupId=…"} />
+          <div className="fl-row" style={{ gap: 10 }}>
+            <button type="button" className="fl-btn primary" disabled={busy || !draft || !!done} onClick={() => void readLinks()}>{busy ? "Reading…" : "Read the links"}</button>
+            {linkError && <span className="fl-error" role="alert">{linkError}</span>}
           </div>
-          <AiMissing use="assistant" what="The Deploy Assistant" />
-          {canAsk && <TryAsking items={SUGGESTIONS.register ?? []} />}
-          {canAsk && id && (
-            <div className="rg-frame">
-              <AssistantFrame workbenchUrl={workbenchUrl} {...(environment ? { environment } : {})} context={pageContext(environment, "register", { draft: id })} actions={actions} onState={setFrame} />
+          {draft && step1 && (
+            <div>
+              <p className="fl-muted" style={{ margin: "0 0 4px" }}>Found on <b>{services.join(", ")}</b></p>
+              {draft.groups.map((g) => (
+                <div key={`${g.service}:${g.group.id}`} className="rg-grow">
+                  <span>{g.group.name} <span className="fl-muted">{g.group.id.slice(0, 8)} · {g.service}</span></span>
+                  {!done && <button type="button" className="fl-linkbtn" disabled={busy} onClick={() => void change(() => biz.removeGroups(draft.draft, [{ service: g.service, group: g.group.id }]), setLinkError)}>Remove</button>}
+                </div>
+              ))}
             </div>
           )}
-          {!canAsk && <div className="assistant-hint"><p>The assistant is there when you sign in through Workbench. You can still register a business with the questions below.</p></div>}
-          {showFallback && id && !done && <Fallback draft={draft!} busy={busy} setBusy={setBusy} setError={setError} refresh={refresh} />}
         </section>
 
-        <section aria-label="How the groups connect" className="rg-graph">
-          <div className="fl-head">
-            <h2 style={{ fontSize: 18 }}>How the groups connect</h2>
-            <span className="fl-muted">{preview ? summaryOf(preview) : draft?.groups.length ? `${draft.groups.length} ${draft.groups.length === 1 ? "group" : "groups"} added` : ""}</span>
-            <button type="button" className="fl-linkbtn" style={{ marginLeft: "auto" }} onClick={() => void startOver()}>Start over</button>
-          </div>
-          {/* Registering deletes the draft: a read that was on its way then answers 404, which is no error any more. */}
-          {(error || (pollError && !done)) && <p className="fl-error" style={{ margin: 0 }}>{error || pollError}</p>}
-          {!draft && !error && <div className="bz-empty" style={{ textAlign: "center" }}>Opening a draft…</div>}
-          {draft && !preview && (
-            <div className="bz-empty" style={{ textAlign: "center" }}>
-              {draft.groups.length === 0 ? "After you give the assistant the links, how they connect shows here." : "The groups are added. Reading how they connect…"}
-              {draft.groups.length > 0 && <div style={{ marginTop: 8, textAlign: "left" }}>{draft.groups.map((g) => <div key={`${g.service}:${g.group.id}`}>{g.service} · {g.group.name}</div>)}</div>}
-            </div>
-          )}
+        <section className={`rg-step${step1 ? "" : " off"}`} aria-label="Business path" {...off(!step1)}>
+          <div className="rg-step-head"><Num n={2} ok={step2} /><b>Business path</b></div>
+          <p className="fl-muted" style={{ margin: 0 }}>Where the data enters, which group hands it to which, and where it leaves. Gaps are hand-overs the page cannot see; answer each one.</p>
+          {step1 && <AiMissing use="assistant" what="The Deploy Assistant" />}
+          {error && <p className="fl-error" style={{ margin: 0 }}>{error}</p>}
+          {step1 && !preview && <div className="bz-empty" style={{ textAlign: "center" }}>The groups are added. Reading how they connect…</div>}
           {preview && (
             <>
               {stale && <p className="fl-muted" style={{ margin: 0 }}>The groups changed after this picture was made; it is being read again.</p>}
               {problems.length > 0 && <div className="rg-problem"><b>Cannot use ({problems.length})</b>{problems.map((p) => <span key={p}>{p}</span>)}</div>}
-              <div className="rg-chain">
-                {chain.map((layer, i) => (
-                  <div key={i} className="rg-layer">
-                    {layer.arriving.map(({ edge, from, to }, n) => {
-                      const look = edgeLook(edge.kind);
-                      return <div key={n} className="rg-edge" style={{ borderLeft: `2px ${look.dashed ? "dashed" : "solid"} ${look.color}`, color: look.color }}>↓ {from.group.name} → {to.group.name} · {edgeText(edge)}</div>;
-                    })}
-                    <div className="rg-segs">{layer.segments.map((s) => <SegmentCard key={s.id} s={s} stuck={gapSegments.has(s.id)} />)}</div>
-                  </div>
-                ))}
-                {chain.length === 0 && <p className="fl-muted" style={{ margin: 0 }}>None of the links gave a usable group yet.</p>}
-              </div>
-
-              {preview.gaps.length > 0 && (
-                <div className="rg-gap-box">
-                  <b>Can't connect ({preview.gaps.length})</b>
-                  {preview.gaps.map((g) => <span key={g.id}>{g.text}</span>)}
+              <PathLine preview={preview} chain={chain} />
+              {preview.gaps.map((g, i) => (
+                <div key={`${g.id}:${draft!.handoffs.length}:${draft!.groups.length}:${draft!.places.length}`} className="rg-gapq">
+                  <b style={{ fontSize: 13 }}>Gap {i + 1} of {preview.gaps.length}</b>
+                  <GapForm gap={g} preview={preview} busy={busy}
+                    onHandoff={(a) => { const h = handoffOf(preview, g, a); if (!h) return setError(isIncoming(g.kind) ? "Choose where it comes from, which part sends it, and say it in your words." : "Say which part sends it, where it goes, and say it in your words."); void change(() => biz.declareHandoff(draft!.draft, h)); }}
+                    onPlace={(p) => void change(() => biz.placeWorker(draft!.draft, p))}
+                    onAdd={() => { const link = g.neighbor?.link; if (link) void change(() => biz.addLinks(draft!.draft, [link])); }} />
+                  {canAsk && id && (
+                    <div className="fl-row">
+                      <button type="button" className="fl-btn small" onClick={() => setAskGap(askGap === g.id ? null : g.id)}>{askGap === g.id ? "Hide the assistant" : "Ask the assistant about this gap"}</button>
+                    </div>
+                  )}
+                  {canAsk && id && askGap === g.id && (
+                    <div className="rg-frame">
+                      <AssistantFrame workbenchUrl={workbenchUrl} {...(environment ? { environment } : {})} context={pageContext(environment, "register", { draft: id, gap: g.id })} actions={actions} />
+                    </div>
+                  )}
                 </div>
-              )}
-
+              ))}
+              {!canAsk && preview.gaps.length > 0 && <p className="fl-muted" style={{ margin: 0 }}>The assistant is there when you sign in through Workbench. You can answer the gaps here without it.</p>}
               <div className="rg-outside">
                 <b>Checked one step outside your groups</b>
                 {(preview.notes ?? []).map((n, i) => <span key={i}>{n}</span>)}
                 {!preview.gaps.some((g) => g.kind === "exit-unregistered" || g.kind === "entry-unregistered") && <span>No exit leads to a group that is not registered.</span>}
               </div>
-
-              {(preview.entries.length > 0 || preview.exits.length > 0) && (
-                <div className="fl-facts">
-                  <div><span className="k">Entrance</span><span>{preview.entries.length ? preview.entries.map((e) => e.label).join("、") : "—"}</span></div>
-                  <div><span className="k">Exits</span><span>{preview.exits.length ? preview.exits.map((e) => e.label).join("、") : "—"}</span></div>
-                </div>
-              )}
-
-              <span className="fl-muted" style={{ fontSize: 12 }}>Gray line = seen on the canvas or in the schedule definitions · blue = S2S · green = a shared module · purple dashed = a handoff you described</span>
+              <span className="fl-muted" style={{ fontSize: 12 }}>Hover an arrow for the connection. Gray = seen on the canvas or in the schedule definitions · blue = S2S · green = a shared module · purple dashed = a handoff you described</span>
             </>
           )}
+        </section>
 
-          {draft && !done && (
-            <div className="rg-commit">
+        <section className={`rg-step${step2 || done ? "" : " off"}`} aria-label="Name and register" {...off(!step2 && !done)}>
+          <div className="rg-step-head"><Num n={3} ok={!!done} /><b>Name and register</b></div>
+          {!done && (
+            <>
               <div className="fl-row">
                 <label htmlFor="rg-name">Name</label>
                 <input id="rg-name" className="fl-input" style={{ flex: "1 1 200px" }} value={name} onChange={(e) => { typed.current = true; setName(e.target.value); }} />
-              </div>
-              <div className="fl-row" style={{ gap: 10 }}>
                 <button type="button" className="fl-btn primary" disabled={busy || stale || !canRegister(preview, name)} onClick={() => void register()}>Register</button>
-                <span className="fl-muted">{!preview ? "Register is available once the groups are connected." : preview.gaps.length > 0 ? `Settle the ${preview.gaps.length === 1 ? "question" : "questions"} with the assistant first.` : problems.length > 0 ? "Fix the groups that cannot be used first." : !name.trim() ? "Give it a name (the assistant can suggest one)." : "You can add or remove groups later, from the business page or by telling the assistant."}</span>
               </div>
+              <span className="fl-muted">{!preview ? "Register is available once the groups are connected." : preview.gaps.length > 0 ? `Settle the ${preview.gaps.length === 1 ? "gap" : "gaps"} first.` : problems.length > 0 ? "Fix the groups that cannot be used first." : !name.trim() ? "Give it a name." : "You can add or remove groups later, from the business page or by telling the assistant."}</span>
               {refusal && <Refusal r={refusal} />}
-            </div>
+            </>
           )}
           {done && (
             <div className="rg-done">
@@ -212,6 +229,33 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
           )}
         </section>
       </div>
+    </div>
+  );
+}
+
+/** The chain on one line (it wraps): where the data enters, the groups layer by layer, where it leaves. A gap is a dashed box after the group it belongs to. */
+function PathLine({ preview, chain }: { preview: Preview; chain: ReturnType<typeof chainOf> }) {
+  const items: { key: string; node: ReactNode; title?: string }[] = [];
+  if (preview.entries.length) items.push({ key: "in", node: <span className="rg-box">{preview.entries.map((e) => e.label).join("、")}</span> });
+  chain.forEach((layer, i) => {
+    const title = layer.arriving.map(({ edge, from, to }) => `${from.group.name} → ${to.group.name} · ${edgeText(edge)}`).join("\n");
+    items.push({
+      key: `l${i}`, title, node: <>{layer.segments.map((s, n) => (
+        <Fragment key={s.id}>{n > 0 && " + "}<span className={`rg-box${s.role === "shared" ? " shared" : ""}${preview.gaps.some((g) => g.segment === s.id) ? " stuck" : ""}`} title={`${s.service}${s.steps?.length ? ` · ${s.steps.join(" → ")}` : ""}`}>{s.group.name}</span></Fragment>
+      ))}</>,
+    });
+    preview.gaps.forEach((g, gi) => { if (layer.segments.some((s) => s.id === g.segment)) items.push({ key: `g${g.id}`, title: g.text, node: <span className="rg-box gap">? Gap {gi + 1}</span> }); });
+  });
+  if (preview.exits.length) items.push({ key: "out", node: <span className="rg-box">{preview.exits.map((e) => e.label).join("、")}</span> });
+  if (chain.length === 0) return <p className="fl-muted" style={{ margin: 0 }}>None of the links gave a usable group yet.</p>;
+  return (
+    <div className="rg-path" role="list" aria-label="Business path">
+      {items.map((it, i) => (
+        <Fragment key={it.key}>
+          {i > 0 && <span className="fl-muted" title={it.title}>→</span>}
+          <span role="listitem" title={it.title}>{it.node}</span>
+        </Fragment>
+      ))}
     </div>
   );
 }
@@ -231,55 +275,6 @@ export function Refusal({ r }: { r: { message: string; lines: string[]; tell: st
         {copied && <span className="fl-muted" role="status">Copied. Paste it into the assistant's box (Ctrl+V).</span>}
       </div>
       {copied === false && <div role="alert"><span className="fl-muted">This browser did not allow copying. The sentence is selected below: press Ctrl+C, then paste it into the assistant's box.</span><input ref={manual} readOnly className="fl-input" value={r.tell} onFocus={(e) => e.currentTarget.select()} aria-label="Sentence to copy" /></div>}
-    </div>
-  );
-}
-
-function SegmentCard({ s, stuck }: { s: PreviewSegment; stuck: boolean }) {
-  const role = s.role === "shared" ? `Shared module · registered once${s.steps?.length ? ` · ${s.steps.join(" → ")}` : ""}` : s.steps?.length ? s.steps.join(" → ") : "";
-  return (
-    <div className={`rg-seg${s.role === "shared" ? " shared" : ""}${stuck ? " stuck" : ""}`}>
-      <span className="where">{s.service}</span>
-      <span className="name">{s.group.name}</span>
-      <span className="role">{stuck ? "Can't connect: ask the assistant" : role}</span>
-    </div>
-  );
-}
-
-// ---- The fallback: the first version's question cards, on the draft, for when the assistant cannot be reached ----
-
-function Fallback({ draft, busy, setBusy, setError, refresh }: { draft: RegDraft; busy: boolean; setBusy: (b: boolean) => void; setError: (e: string) => void; refresh: () => Promise<void> }) {
-  const [text, setText] = useState("");
-  const preview = draft.preview ?? undefined;
-  /** One change to the draft; the page then reads how it connects (the effect above) and the right side follows. */
-  const change = async (work: () => Promise<unknown>): Promise<boolean> => {
-    setBusy(true); setError("");
-    try { await work(); await refresh(); return true; } catch (e) { setError(reasonOf(e)); return false; } finally { setBusy(false); }
-  };
-  const send = async () => {
-    const fresh = parseLinks(text, draft.groups.flatMap((g) => (g.link ? [g.link] : [])));
-    if (fresh.length === 0) return setError(text.trim() ? "Those links are already in." : "Paste at least one link.");
-    if (await change(() => biz.addLinks(draft.draft, fresh))) setText("");
-  };
-  return (
-    <div className="rg-fallback">
-      <div className="rg-input">
-        <b>Without the assistant</b>
-        <label htmlFor="rg-say" className="fl-muted">Paste links, one per line</label>
-        <textarea id="rg-say" className="fl-input" rows={4} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} placeholder={"https://nifi-a1.corp:8443/nifi/#/process-groups/…\nhttps://nifi-b2.corp:8443/nifi/?processGroupId=…"} />
-        <div className="fl-row">
-          <button type="button" className="fl-btn primary" style={{ background: "#1F4FB8", borderColor: "#1F4FB8" }} disabled={busy || !text.trim()} onClick={() => void send()}>{busy ? "Reading…" : "Add"}</button>
-          <span className="fl-muted">If Deployer cannot place an address, add <code>service=&lt;service id&gt;</code> after that link.</span>
-        </div>
-      </div>
-      {preview && preview.gaps.length > 0 && (
-        <div className="rg-asks">
-          {preview.gaps.map((g) => <GapForm key={`${g.id}:${draft.handoffs.length}:${draft.groups.length}:${draft.places.length}`} gap={g} preview={preview} busy={busy}
-            onHandoff={(a) => { const h = handoffOf(preview, g, a); if (!h) return setError(isIncoming(g.kind) ? "Choose where it comes from, which part sends it, and say it in your words." : "Say which part sends it, where it goes, and say it in your words."); void change(() => biz.declareHandoff(draft.draft, h)); }}
-            onPlace={(p) => void change(() => biz.placeWorker(draft.draft, p))}
-            onAdd={() => { const link = g.neighbor?.link; if (link) void change(() => biz.addLinks(draft.draft, [link])); }} />)}
-        </div>
-      )}
     </div>
   );
 }

@@ -17,6 +17,7 @@ test("client: the pages' calls go to the registration routes, a write carries a 
   await biz.draft("rgd_1");
   await biz.draftsOf("flw_1");
   await biz.addLinks("rgd_1", ["a", { link: "b", service: "c250" }]);
+  await biz.removeGroups("rgd_1", [{ service: "c250", group: "g1" }]);
   await biz.preview("rgd_1");
   await biz.commit("rgd_1", "x");
   await biz.discardDraft("rgd_1");
@@ -30,11 +31,12 @@ test("client: the pages' calls go to the registration routes, a write carries a 
     { method: "GET", path: "registrations/drafts/rgd_1", body: undefined },
     { method: "GET", path: "registrations/drafts?flow=flw_1", body: undefined },
     { method: "POST", path: "registrations/add", body: { draft: "rgd_1", links: ["a", { link: "b", service: "c250" }], request_id: "req-1" } },
+    { method: "POST", path: "registrations/remove", body: { draft: "rgd_1", groups: [{ service: "c250", group: "g1" }], request_id: "req-2" } },
     { method: "POST", path: "registrations/preview", body: { draft: "rgd_1" } },
-    { method: "POST", path: "registrations/commit", body: { draft: "rgd_1", name: "x", request_id: "req-2" } },
+    { method: "POST", path: "registrations/commit", body: { draft: "rgd_1", name: "x", request_id: "req-3" } },
     { method: "DELETE", path: "registrations/drafts/rgd_1", body: undefined },
-    { method: "POST", path: "registrations/rename", body: { flow: "flw_1", name: "y", request_id: "req-3" } },
-    { method: "POST", path: "registrations/unregister", body: { flow: "flw_1", request_id: "req-4" } },
+    { method: "POST", path: "registrations/rename", body: { flow: "flw_1", name: "y", request_id: "req-4" } },
+    { method: "POST", path: "registrations/unregister", body: { flow: "flw_1", request_id: "req-5" } },
   ]);
 });
 

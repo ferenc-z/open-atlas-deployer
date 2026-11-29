@@ -186,6 +186,23 @@ dialog.ops-dialog .err { padding: 10px 12px; border-radius: 8px; background: #FD
 .ops .rg-chat .assistant-hint { padding: 10px 18px; background: #F6F6F3; font-size: 13px; }
 .ops .rg-chat .assistant-try { padding: 10px 18px; }
 .ops .rg-fallback { border-top: 1px solid #EFEFEA; }
+
+/* Register v2 (prototype Register-v2.html, 2026-11-29): one column, three steps */
+.ops .rg-page { max-width: 820px; display: flex; flex-direction: column; gap: 12px; }
+.ops .rg-step { background: #fff; border: 1px solid #E3E3DE; border-radius: 12px; padding: 16px 20px; display: flex; flex-direction: column; gap: 10px; }
+.ops .rg-step.off { opacity: .45; pointer-events: none; }
+.ops .rg-step-head { display: flex; align-items: center; gap: 10px; font-size: 16px; }
+.ops .rg-n { flex: 0 0 auto; width: 24px; height: 24px; border-radius: 50%; background: #EEEEE9; color: #5B5B57; font-size: 13px; display: flex; align-items: center; justify-content: center; }
+.ops .rg-n.ok { background: #E3F2DC; color: #3B6D11; }
+.ops .rg-links { font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.5; resize: vertical; width: 100%; box-sizing: border-box; }
+.ops .rg-grow { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid #EFEFEA; font-size: 14px; }
+.ops .rg-path { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ops .rg-box { border: 1px solid #BBB; border-radius: 8px; padding: 6px 10px; font-size: 13px; background: #F6F6F4; }
+.ops .rg-box.shared { border-style: dashed; border-color: #7DBB90; background: #F3FAF5; }
+.ops .rg-box.stuck { border-color: #C98A1B; }
+.ops .rg-box.gap { border: 1px dashed #BA7517; background: #FFFBF2; color: #854F0B; }
+.ops .rg-gapq { border-top: 1px solid #EFEFEA; padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+@media (max-width: 600px) { .ops .rg-step { padding: 14px; } }
 .fl .bz-draft { display: flex; flex-direction: column; gap: 10px; border: 2px solid #C98A1B; background: #FFFBF2; font-size: 15px; line-height: 1.6; }
 
 /* Configuration and changes (S41): status tiles, the page list on the left, the draft bar that follows edits. */
