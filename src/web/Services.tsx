@@ -4,8 +4,9 @@
 // rules, P1), edit it, confirm it (which imports each installation's configuration files as revision 1). Nothing here
 // changes anything on the hosts.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "./api.ts";
+import { certsForConfirm, moveKey } from "./draft-certs.ts";
 import type { DiscoveryView, DraftItem, DraftSummary, Finding, HostView, ServiceDraft, Skipped } from "./api.ts";
 import { copyText } from "./clipboard.ts";
 import { ask } from "./Confirm.tsx";
@@ -197,13 +198,19 @@ function DraftPanel({ id, isAdmin, onClose, onConfirmed }: { id: string; isAdmin
   // 2026-11-29: the certificate on each item's hosts ("host" in certs keeps it as it is); null: it could not be read.
   const [hostCerts, setHostCerts] = useState<Awaited<ReturnType<typeof api.draftHostCerts>> | null | undefined>();
   const [hostProblem, setHostProblem] = useState<Problem | undefined>();
-  const load = useCallback(() => { api.serviceDraft(id).then(setD, (e) => setProblem(problemOf(e))); }, [id]);
+  // rc.20: the items whose id or note was changed but not saved yet (confirming would register the saved id).
+  const [unsaved, setUnsaved] = useState<string[]>([]);
+  const markUnsaved = useCallback((item: string, on: boolean) => setUnsaved((was) => was.includes(item) === on ? was : on ? [...was, item] : was.filter((i) => i !== item)), []);
+  // Renames saved while the hosts' certificates were still being read: applied to what the read returns.
+  const renamed = useRef<[string, string][]>([]);
+  const load =useCallback(() => { api.serviceDraft(id).then(setD, (e) => setProblem(problemOf(e))); }, [id]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (isAdmin) api.nifiCerts().then(setLibrary, () => setLibrary(null)); }, [isAdmin]);
   const open = isAdmin && d?.state === "open";
   useEffect(() => {
     if (!open) return;
-    api.draftHostCerts(id).then((h) => {
+    api.draftHostCerts(id).then((read) => {
+      const h = { ...read, items: renamed.current.reduce((items, [from, to]) => moveKey(items, from, to), read.items) };
       setHostCerts(h);
       // The library version that is the host's keystore is chosen; without one, the certificate on the host.
       setCerts((was) => ({ ...Object.fromEntries(Object.entries(h.items).flatMap(([item, c]) => c.state === "ok" ? [[item, c.matches[0] ? `${c.matches[0].cert}#${c.matches[0].version}` : "host"]] : c.state === "differ" ? [[item, "host"]] : [])), ...was }));
@@ -229,8 +236,7 @@ function DraftPanel({ id, isAdmin, onClose, onConfirmed }: { id: string; isAdmin
     const question = `Confirm draft ${d.id}? It registers ${what}. Each installation's configuration files are read on its host and kept as revision 1; nothing on the hosts changes.${errors ? ` The draft still has ${errors} error finding(s).` : ""}`;
     if (!(await ask(question, { confirm: "Confirm takeover" }))) return;
     setProblem(undefined); setBusy("confirm");
-    const chosen = Object.fromEntries(Object.entries(certs).map(([item, ref]) => { if (ref === "host") return [item, { host: true as const }]; const [cert, version] = ref.split("#"); return [item, { cert: cert!, version: Number(version) }]; }));
-    api.confirmDraft(d.id, chosen).then(() => onConfirmed(), (e) => { setProblem(problemOf(e)); load(); }).finally(() => setBusy(""));
+    api.confirmDraft(d.id, certsForConfirm(certs, d.items.map((i) => i.id))).then(() => onConfirmed(), (e) => { setProblem(problemOf(e)); load(); }).finally(() => setBusy(""));
   };
   const discard = async () => {
     if (!(await ask(`Discard draft ${d.id}? Nothing is registered; discover and make a new draft to start again.`, { confirm: "Discard draft", danger: true }))) return;
@@ -246,7 +252,13 @@ function DraftPanel({ id, isAdmin, onClose, onConfirmed }: { id: string; isAdmin
     const changed = { ...was, id: next, note: note || null } as DraftItem;
     if (next === was.id) return (await api.putDraftItem(d.id, changed)).draft;
     await api.removeDraftItem(d.id, was.id);
-    try { return (await api.putDraftItem(d.id, changed)).draft; } catch (e) { await api.putDraftItem(d.id, was).catch(() => undefined); throw e; }
+    let saved: ServiceDraft;
+    try { saved = (await api.putDraftItem(d.id, changed)).draft; } catch (e) { await api.putDraftItem(d.id, was).catch(() => undefined); throw e; }
+    // rc.20: the same installations under the new id: its certificate choice and the host's certificate move with it.
+    renamed.current.push([was.id, next]);
+    setCerts((c) => moveKey(c, was.id, next));
+    setHostCerts((h) => h ? { ...h, items: moveKey(h.items, was.id, next) } : h);
+    return saved;
   });
   return (
     <section className="card panel">
@@ -256,7 +268,7 @@ function DraftPanel({ id, isAdmin, onClose, onConfirmed }: { id: string; isAdmin
         <span className="muted">from {d.sources.map((s) => s.host).join(", ")} · {when(d.createdAt)} by {d.createdBy}</span>
         <button className="link" onClick={onClose}>Close</button>
       </div>
-      {d.items.map((item) => <DraftItemCard key={item.id} item={item} editable={editable} busy={Boolean(busy)} onRemove={() => remove(item.id)} onSave={(next, note) => rename(item, next, note)}
+      {d.items.map((item) => <DraftItemCard key={item.id} item={item} editable={editable} busy={Boolean(busy)} onRemove={() => remove(item.id)} onSave={(next, note) => rename(item, next, note)} onUnsaved={markUnsaved}
         cert={editable ? <CertChoice library={library} service={item.id} host={hostCerts === undefined ? undefined : hostCerts?.items[item.id] ?? null} keystores={hostCerts?.keystores ?? {}} value={certs[item.id] ?? ""} onChange={(v) => setCerts((was) => ({ ...was, [item.id]: v }))} /> : undefined} />)}
       {editable && hostProblem && <><p className="muted small">The certificates on the hosts could not be read: choose one from the library.</p><ProblemLine problem={hostProblem} /></>}
       {!d.items.length && <p className="muted">The draft has no items.</p>}
@@ -267,7 +279,7 @@ function DraftPanel({ id, isAdmin, onClose, onConfirmed }: { id: string; isAdmin
       </div>}
       <ProblemLine problem={problem} />
       {editable && <div className="row">
-        <button className="primary" onClick={confirm} disabled={Boolean(busy) || !d.items.length || unchosen.length > 0 || mismatched.length > 0} title={unchosen.length ? `Choose a certificate for ${unchosen.join(", ")} first` : mismatched.length ? `The certificate chosen for ${mismatched.join(", ")} is not the one on the host` : undefined}>{busy === "confirm" ? "Reading the files…" : "Confirm takeover"}</button>
+        <button className="primary" onClick={confirm} disabled={Boolean(busy) || !d.items.length || unsaved.length > 0 || unchosen.length > 0 || mismatched.length > 0} title={unsaved.length ? `Save or undo the changes to ${unsaved.join(", ")} first` : unchosen.length ?`Choose a certificate for ${unchosen.join(", ")} first` : mismatched.length ? `The certificate chosen for ${mismatched.join(", ")} is not the one on the host` : undefined}>{busy === "confirm" ? "Reading the files…" : "Confirm takeover"}</button>
         <button onClick={() => act("assess", () => api.reassessDraft(d.id))} disabled={Boolean(busy)}>Assess again</button>
         <button onClick={() => act("review", () => api.reviewDraft(d.id))} disabled={Boolean(busy) || d.review?.state === "running"} title="Optional: needs OMA">Ask the AI to explain</button>
         <button className="link danger" onClick={discard} disabled={Boolean(busy)}>Discard draft</button>
@@ -321,13 +333,16 @@ function CertChoice({ library, service, host, keystores, value, onChange }: { li
   );
 }
 
-function DraftItemCard({ item, editable, busy, onRemove, onSave, cert }: { item: ServiceDraft["items"][number]; editable: boolean; busy: boolean; onRemove: () => void; onSave: (id: string, note: string) => void; cert?: React.ReactNode }) {
+function DraftItemCard({ item, editable, busy, onRemove, onSave, onUnsaved, cert }: { item: ServiceDraft["items"][number]; editable: boolean; busy: boolean; onRemove: () => void; onSave: (id: string, note: string) => void; onUnsaved: (item: string, on: boolean) => void; cert?: React.ReactNode }) {
   const [id, setId] = useState(item.id);
   const [note, setNote] = useState(item.note ?? "");
   useEffect(() => { setId(item.id); setNote(item.note ?? ""); }, [item.id, item.note]);
   const members = item.kind === "cluster" ? item.nodes : [item.member];
   const findings = (item.findings ?? []) as Finding[];
-  const changed = id !== item.id || note !== (item.note ?? "");
+  const changed = editable && (id !== item.id || note !== (item.note ?? ""));
+  // rc.20: the draft's Confirm waits until a changed id or note is saved (or undone); a card that goes is no longer unsaved.
+  useEffect(() => { onUnsaved(item.id, changed); }, [item.id, changed, onUnsaved]);
+  useEffect(() => () => onUnsaved(item.id, false), [item.id, onUnsaved]);
   return (
     <div className="card panel">
       <div className="toolbar">

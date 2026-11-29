@@ -13,7 +13,8 @@ import { importFile, redactProperties, redactXml, sealedText, withoutSealed } fr
 import type { DraftCluster, DraftItem, DraftStandalone } from "../src/server/services/draft.ts";
 import { catalogEntry, catalogFor, profile } from "../src/server/services/profiles.ts";
 import { FINGERPRINT_KEY, Takeover, TakeoverError } from "../src/server/services/takeover.ts";
-import { Store, StoreError } from "../src/server/store.ts";
+import { SERVICE_ID_COLUMNS, Store, StoreError } from "../src/server/store.ts";
+import { certsForConfirm, moveKey } from "../src/web/draft-certs.ts";
 
 const admin = { id: "admin", via: "cli" } as const;
 const LAB = "/home/ferenc/nifi-lab/instances";
@@ -468,4 +469,86 @@ test("the AI review is optional: without OMA it is refused, with OMA it explains
 
 test("catalogFor still filters by version", () => {
   assert.ok(catalogFor(profile("nifi-2.x")!, "2.5.0").some((e) => e.key === "nifi.cluster.protocol.is.secure"));
+});
+
+test("rc.20: a removed service's id is taken over again from a clean start; the old rows stay under its archive id", async () => {
+  const h = harness({ stores: true, noLib: true });
+  const first = h.takeover.createDraft(admin).draft;
+  await h.takeover.confirm(first.id, admin, Object.fromEntries(first.items.map((i) => [i.id, { host: true }])));
+  const id = first.items.find((i) => i.kind === "standalone")!.id;
+  const db = (h.store as any).db;
+  db.prepare("INSERT INTO service_configs (service, revision, body, source, saved_at, saved_by, via, note) VALUES (?, 2, '{}', 'edit', 't', 'admin', 'cli', NULL)").run(id);
+  db.prepare("INSERT INTO service_todos (id, service, source, key, severity, title, detail, state, created_at, created_by, updated_at) VALUES ('todo-1', ?, 'ai', 'k', 'warn', 't', 'd', 'open', 't', 'a', 't')").run(id);
+  const ownCert = h.store.nifiCerts().find((c) => c.ownService === id)!;
+  h.store.removeService(id, admin);
+
+  // Not removed: still refused, whatever else is removed.
+  const live = first.items.find((i) => i.id !== id)!;
+  assert.throws(() => live.kind === "standalone" ? h.store.addStandalone(live as DraftStandalone, "uat", admin) : h.store.addCluster(live as DraftCluster, "uat", admin), (e: StoreError) => e.code === "service/exists");
+
+  const again = h.takeover.createDraft(admin).draft;
+  assert.deepEqual(again.items.map((i) => i.id), [id], "only the removed one's installation is free");
+  const ok = await h.takeover.confirm(again.id, admin, { [id]: { host: true } });
+  assert.deepEqual(ok.registered, [id]);
+  assert.ok(h.store.standalones().some((s) => s.id === id));
+  assert.deepEqual(h.store.serviceConfigRevisions(id).map((r) => r.revision), [1], "no revision of the old one");
+  assert.deepEqual(h.store.serviceEvents(id).map((e) => e.kind).sort(), ["config-imported", "taken-over"]);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM service_todos WHERE service = ?").get(id).n, 0);
+
+  const archived = (db.prepare("SELECT id, removed_at FROM service_standalones WHERE id LIKE ?").all(`${id}~removed-%`) as { id: string; removed_at: string }[]);
+  assert.equal(archived.length, 1);
+  const to = archived[0]!.id;
+  assert.match(to, new RegExp(`^${id}~removed-\\d{14}$`));
+  assert.deepEqual(h.store.serviceConfigRevisions(to).map((r) => r.revision).sort(), [1, 2]);
+  assert.ok(h.store.serviceEvents(to).some((e) => e.kind === "removed"));
+  assert.equal(db.prepare("SELECT service FROM service_todos WHERE id = 'todo-1'").get().service, to);
+  assert.equal(h.store.nifiCert(ownCert.id)!.ownService, to);
+  // The keystore on the host is the archived one's own entry: bound to it, nothing new saved.
+  assert.deepEqual(ok.saved, []);
+  assert.deepEqual(h.store.serviceCertBindings().filter((b) => b.service === id || b.service === to).map((b) => [b.service, b.cert]).sort(), [[id, ownCert.id], [to, ownCert.id]].sort());
+  assert.ok(db.prepare("SELECT 1 FROM audit WHERE action = 'service.archived' AND target = ?").get(id));
+  h.store.close();
+});
+
+test("rc.20: every column holding a service id is in SERVICE_ID_COLUMNS", () => {
+  const store = new Store(":memory:");
+  const db = (store as any).db;
+  const want = new Set(SERVICE_ID_COLUMNS.map(([t, c]) => `${t}.${c}`));
+  const found: string[] = [];
+  for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[]) {
+    for (const c of db.prepare(`PRAGMA table_info(${name})`).all() as { name: string }[]) {
+      // artifacts.service: an app's compose service; service_standalones/clusters.service: the product ("nifi").
+      if (/^(service|cluster)$|_service$/.test(c.name) && !["artifacts", "service_standalones", "service_clusters"].includes(name)) found.push(`${name}.${c.name}`);
+    }
+  }
+  assert.deepEqual(found.filter((f) => !want.has(f)), []);
+  for (const w of want) if (!w.endsWith(".id")) assert.ok(found.includes(w), `${w} exists`);
+  store.close();
+});
+
+test("rc.20: an item renamed in the draft keeps its host certificate, and confirming takes certs by the new id", async () => {
+  const h = harness({ stores: true, noLib: true });
+  const { draft } = h.takeover.createDraft(admin);
+  const item = draft.items.find((i) => i.kind === "standalone")!;
+  const { updatedAt: _a, updatedBy: _b, ...was } = item;
+  // As the page saves a new id: the old item goes first, then the new one.
+  h.store.removeServiceDraftItem(draft.id, item.id, admin);
+  h.store.putServiceDraftItem(draft.id, { ...was, id: "renamed-1" } as DraftItem, admin);
+  const seen = await h.takeover.hostCerts(draft.id, admin);
+  assert.equal(seen.items["renamed-1"]?.state, "ok");
+  assert.equal(seen.items[item.id], undefined);
+  const ids = h.takeover.draft(draft.id).items.map((i) => i.id);
+  await assert.rejects(h.takeover.confirm(draft.id, admin, Object.fromEntries([...ids.filter((i) => i !== "renamed-1"), item.id].map((i) => [i, { host: true }]))), (e: TakeoverError) => e.status === 400 && e.code === "confirm/certs");
+  const ok = await h.takeover.confirm(draft.id, admin, Object.fromEntries(ids.map((i) => [i, { host: true }])));
+  assert.ok(ok.registered.includes("renamed-1"));
+  assert.ok(h.store.serviceCertBindings().some((b) => b.service === "renamed-1"));
+  h.store.close();
+});
+
+test("rc.20: the draft page moves a renamed item's choices, and confirms only the draft's items", () => {
+  assert.deepEqual(moveKey({ a: "host", b: "nc_1#2" }, "a", "c"), { b: "nc_1#2", c: "host" });
+  const same = { a: "host" };
+  assert.equal(moveKey(same, "x", "y"), same);
+  assert.equal(moveKey(same, "a", "a"), same);
+  assert.deepEqual(certsForConfirm({ old: "host", c: "host", b: "nc_1#2", d: "" }, ["b", "c", "d"]), { b: { cert: "nc_1", version: 2 }, c: { host: true } });
 });

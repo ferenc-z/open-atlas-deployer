@@ -299,6 +299,24 @@ CREATE TABLE IF NOT EXISTS service_cert_bindings (
 CREATE TABLE IF NOT EXISTS service_cert_own (service TEXT PRIMARY KEY, sha256 TEXT, marked_at TEXT NOT NULL);
 `;
 
+/**
+ * rc.20: every column holding a managed service's id ([table, column]); a removed service registered again moves its rows
+ * to its archive id by this list (archiveRemovedService). A new table with such a column belongs here: a test checks the
+ * schema against it (artifacts.service is an app's compose service, not this).
+ */
+export const SERVICE_ID_COLUMNS: readonly (readonly [string, string])[] = [
+  ["service_standalones", "id"], ["service_clusters", "id"], ["service_nodes", "cluster"],
+  ["service_configs", "service"], ["service_config_drafts", "service"], ["service_member_files", "service"],
+  ["service_changes", "service"], ["service_samples", "service"], ["service_rollups", "service"],
+  ["service_flow_counts", "service"], ["service_topology", "service"], ["service_bulletins", "service"],
+  ["service_certs", "service"], ["service_alerts", "service"], ["service_events", "service"], ["service_facts", "service"],
+  ["service_log_patterns", "service"], ["service_log_counts", "service"], ["flow_models", "service"],
+  ["flow_segments", "service"], ["flow_changes", "service"], ["flow_anomalies", "service"], ["service_trace_sources", "service"],
+  ["service_cases", "service"], ["service_analyses", "service"], ["service_todos", "service"], ["flow_registrations", "service"],
+  ["flow_handoffs", "from_service"], ["flow_handoffs", "to_service"], ["worker_places", "service"], ["nifi_certs", "own_service"],
+  ["service_cert_bindings", "service"], ["service_cert_own", "service"],
+];
+
 /** queued: waiting for the host's executor to claim it; the rest are the executor's states. */
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "rolled-back" | "refused";
 export const FINAL_STATES: JobState[] = ["succeeded", "failed", "rolled-back", "refused"];
@@ -1494,8 +1512,8 @@ export class Store {
   }
 
   /**
-   * §16.2 "removing a service only stops managing it": soft delete (the row stays, so the id is never taken again: service_configs
-   * is keyed by service + revision). Refused while a change holds the service (running, paused or stopped). The hosts' files and
+   * §16.2 "removing a service only stops managing it": soft delete (the row stays, with its history; registering the id again
+   * first moves the removed service's rows to an archive id: archiveRemovedService, rc.20). Refused while a change holds the service (running, paused or stopped). The hosts' files and
    * NiFi are not touched; the watch list loses it at once (standalones() and clusters() skip removed rows). What is kept is
    * history (revisions, events, samples: the retention prunes them); what is dropped is what could still act or leak: the
    * start environments, the open configuration drafts' changes, and the open alerts (closed, with an event).
@@ -1552,12 +1570,34 @@ export class Store {
     return n?.cluster;
   }
 
-  private checkRegistration(item: DraftItem, members: ServiceMember[]) {
+  // A removed service's id may be registered again (rc.20): checkRegistration first moves the removed one's rows to an archive id.
+  private checkRegistration(item: DraftItem, members: ServiceMember[], actor: Actor) {
     this.checkItem(item, []);
-    if (this.db.prepare("SELECT 1 FROM service_standalones WHERE id = ?1 UNION SELECT 1 FROM service_clusters WHERE id = ?1").get(item.id))
+    if (this.db.prepare("SELECT 1 FROM service_standalones WHERE id = ?1 AND removed_at IS NULL UNION SELECT 1 FROM service_clusters WHERE id = ?1 AND removed_at IS NULL").get(item.id))
       throw new StoreError("service/exists", `A service ${item.id} is already registered.`);
     const used = members.map((m) => [m, this.serviceUsing(m.host, m.installDir, m.confDir)] as const).filter(([, s]) => s);
     if (used.length) throw new StoreError("service/install-used", "An installation is already registered.", used.map(([m, s]) => `${installKey(m)} is in ${s}`));
+    this.archiveRemovedService(item.id, actor);
+  }
+
+  /**
+   * rc.20: a removed service whose id is registered again keeps its history under "<id>~removed-<removed at, UTC
+   * YYYYMMDDHHmmss>": every row of SERVICE_ID_COLUMNS moves to that id, so the new service starts with nothing of the old
+   * one's (revisions, changes, samples, certificate binding, drafts, events, to-dos). Inside the caller's transaction.
+   * JSON bodies that mention the id (event details, executor requests, graph runs) and the audit are records of their time and
+   * stay as they are; the move itself is audited.
+   */
+  private archiveRemovedService(id: string, actor: Actor) {
+    const old = this.db.prepare("SELECT removed_at FROM service_standalones WHERE id = ?1 AND removed_at IS NOT NULL UNION ALL SELECT removed_at FROM service_clusters WHERE id = ?1 AND removed_at IS NOT NULL").get(id) as Row | undefined;
+    if (!old) return;
+    const base = `${id}~removed-${String(old.removed_at).replace(/\D/g, "").slice(0, 14)}`;
+    const taken = (to: string) => this.db.prepare("SELECT 1 FROM service_standalones WHERE id = ?1 UNION SELECT 1 FROM service_clusters WHERE id = ?1").get(to);
+    let to = base;
+    for (let n = 2; taken(to); n++) to = `${base}-${n}`;
+    // service_nodes.cluster references service_clusters(id): checked at commit, when both have moved.
+    this.db.exec("PRAGMA defer_foreign_keys = ON");
+    for (const [table, column] of SERVICE_ID_COLUMNS) this.db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${column} = ?`).run(to, id);
+    this.insertAudit(actor, "service.archived", id, { as: to, removedAt: old.removed_at });
   }
 
   /** Registers a standalone instance (step 5 does it when a draft is confirmed). */
@@ -1572,7 +1612,7 @@ export class Store {
 
   // The registrations themselves, inside the caller's transaction (transactions do not nest).
   private insertStandalone(s: DraftStandalone, environment: string, actor: Actor, draft: string | null) {
-    this.checkRegistration(s, [s.member]);
+    this.checkRegistration(s, [s.member], actor);
     const m = s.member;
     this.db.prepare(`INSERT INTO service_standalones (id, service, profile, version, environment, host, install_dir, conf_dir, service_user, start_env, ports, web_url, draft, discovery, created_at, created_by)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(s.id, s.service, s.profile, s.version, environment, m.host, m.installDir.replace(/\/+$/, ""), confDirOf(m), m.serviceUser,
@@ -1582,7 +1622,7 @@ export class Store {
   }
 
   private insertCluster(c: DraftCluster, environment: string, actor: Actor, draft: string | null) {
-    this.checkRegistration(c, c.nodes);
+    this.checkRegistration(c, c.nodes, actor);
     const at = this.stamp();
     this.db.prepare(`INSERT INTO service_clusters (id, service, profile, version, environment, zookeeper, zookeeper_root, web_url, draft, created_at, created_by)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(c.id, c.service, c.profile, c.version, environment, c.zookeeper, c.zookeeperRoot, c.webUrl, draft, at, actor.id);

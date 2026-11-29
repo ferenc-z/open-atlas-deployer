@@ -3,6 +3,13 @@
 A tag `v<version>` publishes the image and the GitHub release (`.github/workflows/release.yml`); the release notes are
 the section of this file under `## <version>`. A version with a `-` (such as `0.1.0-rc.1`) is a pre-release.
 
+## 0.3.0-rc.20
+
+- A removed service's id can be taken over again: the new service starts clean, the removed one's rows (revisions,
+  changes, samples, certificate binding, events, to-dos…) are kept under `<id>~removed-<YYYYMMDDHHmmss>`.
+- Takeover draft: renaming an item keeps its certificate choice and the certificate on the host; Confirm waits until a
+  changed id or note is saved.
+
 ## 0.3.0-rc.19
 
 - Taking over a NiFi whose certificate is in no library version: the draft's Certificate list offers the certificate on

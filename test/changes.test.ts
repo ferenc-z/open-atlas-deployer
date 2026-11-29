@@ -1845,7 +1845,7 @@ test("how long a plan can take is shown with it: a whole cluster's outage, or a 
 });
 
 // Phase 3 step 15 (§16.2): removing a service only stops managing it.
-test("removing a service: an admin in a browser, the watch list drops it, NiFi and the files are not touched, nothing sensitive stays, the id is not taken again", async () => {
+test("removing a service: an admin in a browser, the watch list drops it, NiFi and the files are not touched, nothing sensitive stays, the id can be taken again from a clean start", async () => {
   const t = setup();
   takenOver(t);
   const rev = await revision(t, "flow");
@@ -1900,10 +1900,15 @@ test("removing a service: an admin in a browser, the watch list drops it, NiFi a
   const traces = JSON.stringify([events, audit]);
   assert.ok(!traces.includes("new-s3cret-value") && !traces.includes("keystore-s3cret") && !traces.includes("/old"), "no value in the records");
 
-  // The id is not taken again (service_configs is keyed by service + revision).
+  // rc.20: the id may be taken again, from a clean start; the removed one's revisions move to its archive id.
+  const before = t.store.serviceConfigRevisions("flow").length;
   const again = { kind: "cluster", id: "flow", service: "nifi", profile: "nifi-2.x", version: "2.5.0", webUrl: null, zookeeper: null, zookeeperRoot: null, nodes: [serviceMember("/opt/a", 8443)] } as unknown as DraftCluster;
   const d2 = t.store.createServiceDraft("uat", [], [again], cli);
-  assert.throws(() => t.store.confirmServiceDraft(d2.id, { flow: { members: [memberOf("/opt/a", { "nifi.properties": NIFI({}) })] } }, cli), /already registered/);
+  t.store.confirmServiceDraft(d2.id, { flow: { members: [memberOf("/opt/a", { "nifi.properties": NIFI({}) })] } }, cli);
+  assert.deepEqual(t.store.serviceConfigRevisions("flow").map((r) => r.revision), [1]);
+  const archived = (t.store as any).db.prepare("SELECT id FROM service_clusters WHERE id LIKE 'flow~removed-%'").get().id as string;
+  assert.equal(t.store.serviceConfigRevisions(archived).length, before);
+  assert.equal((await del({ as: "admin" }, "flow")).status, 200, "the new one is removed like any other");
 
   // A standalone instance goes the same way.
   assert.equal((await del({ as: "admin" }, "solo")).status, 200);
