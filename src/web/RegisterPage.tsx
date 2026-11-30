@@ -148,8 +148,7 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
       {problems.length > 0 && <div className="rg-problem"><b>Cannot use ({problems.length})</b>{problems.map((p) => <span key={p}>{p}</span>)}</div>}
       <PathLine preview={preview} chain={chain} />
       {preview.gaps.map((g, i) => (
-        // Gap ids are positions: the group and kind tell a different gap at the same place, so the form starts again when the newer picture arrives.
-        <div key={`${g.id}:${g.segment}:${g.kind}:${draft!.handoffs.length}:${draft!.groups.length}:${draft!.places.length}`} className="rg-gapq">
+        <div key={`${g.id}:${draft!.handoffs.length}:${draft!.groups.length}:${draft!.places.length}`} className="rg-gapq">
           <b style={{ fontSize: 13 }}>Gap {i + 1} of {preview.gaps.length}</b>
           <GapForm gap={g} preview={preview} busy={busy}
             onHandoff={(a) => { const h = handoffOf(preview, g, a); if (!h) return setError(isIncoming(g.kind) ? "Choose where it comes from, which part sends it, and say it in your words." : "Say which part sends it, where it goes, and say it in your words."); void change(() => biz.declareHandoff(draft!.draft, h)); }}
@@ -401,6 +400,10 @@ function GapForm({ gap, preview, busy, onHandoff, onPlace, onAdd }: { gap: Previ
   const sources = preview.segments.filter((s) => s.id !== gap.segment);
   const [a, setA] = useState<GapAnswer>({ from: sources[0]?.id ?? "", component: !incoming && gap.candidates?.length === 1 ? gap.candidates[0]!.component : "", quote: "", system: "", dir: "in" });
   const choices = gapChoices(preview, gap, a);
+  // The form can outlive the picture it started from (gap ids are positions): a processor that is not offered now does not count,
+  // and a part that leaves from one processor only has it chosen.
+  const offered = choices.length === 0 || choices.some((c) => c.component === a.component);
+  const answer: GapAnswer = offered ? a : { ...a, component: !incoming && choices.length === 1 ? choices[0]!.component : "" };
   const [where, setWhere] = useState("");
   // A different group or direction offers other processors: the chosen one no longer applies.
   const set = (patch: Partial<GapAnswer>) => setA({ ...a, ...patch, ...(incoming && (patch.from !== undefined || patch.dir !== undefined) ? { component: "" } : {}) });
@@ -457,7 +460,7 @@ function GapForm({ gap, preview, busy, onHandoff, onPlace, onAdd }: { gap: Previ
       <div className="fl-row">
         <label htmlFor={`${id}-comp`}>{incoming && a.dir !== "out" ? "Sent by" : "Leaves from"}</label>
         {choices.length > 0
-          ? <select id={`${id}-comp`} className="fl-input" value={a.component} onChange={(e) => set({ component: e.target.value })}><option value="">Choose a processor</option>{choices.map((c) => <option key={c.component} value={c.component}>{c.name}</option>)}</select>
+          ? <select id={`${id}-comp`} className="fl-input" value={answer.component} onChange={(e) => set({ component: e.target.value })}><option value="">Choose a processor</option>{choices.map((c) => <option key={c.component} value={c.component}>{c.name}</option>)}</select>
           : <input id={`${id}-comp`} className="fl-input" value={a.component} placeholder="Processor name or id" onChange={(e) => set({ component: e.target.value })} />}
       </div>
       {!incoming && (
@@ -469,7 +472,7 @@ function GapForm({ gap, preview, busy, onHandoff, onPlace, onAdd }: { gap: Previ
       <label htmlFor={`${id}-q`} className="fl-muted">In your words</label>
       <textarea id={`${id}-q`} className="fl-input" rows={2} value={a.quote} placeholder="比如：Customs_Save 调 Java service 入库后，PDF 写到共享目录 /data/customs/out" onChange={(e) => set({ quote: e.target.value })} />
       <div className="fl-row" style={{ gap: 10 }}>
-        <button type="button" className="fl-btn small primary" disabled={busy} onClick={() => onHandoff(a)}>Connect</button>
+        <button type="button" className="fl-btn small primary" disabled={busy} onClick={() => onHandoff(answer)}>Connect</button>
         {gap.kind !== "disconnected" && gap.neighbor?.link && gap.neighbor.group && <button type="button" className="fl-btn small" disabled={busy} onClick={onAdd}>Register {gap.neighbor.group.name} too</button>}
       </div>
     </div>
