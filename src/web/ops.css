@@ -218,6 +218,8 @@ dialog.ops-dialog .err { padding: 10px 12px; border-radius: 8px; background: #FD
 .ops .rg-layout.with-chat { grid-template-columns: minmax(0, 1fr) clamp(300px, 36%, 440px); }
 .ops .rg-layout.with-chat .rg-page { max-width: none; }
 .ops .rg-page { min-width: 0; }
+/* main's overflow-x: auto (styles.css) makes it the scroll container sticky sticks to; it never scrolls, the window does. */
+main:has(.rg-layout.with-chat) { overflow-x: visible; }
 .ops .rg-chat-panel { position: sticky; top: 16px; height: calc(100vh - 32px); display: flex; flex-direction: column; min-width: 0; background: #fff; border: 1px solid #E3E3DE; border-radius: 12px; overflow: hidden; }
 .ops .rg-chat-head { padding: 12px 14px; border-bottom: 1px solid #EFEFEA; display: flex; flex-direction: column; gap: 6px; }
 .ops .rg-chat-panel iframe { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; }
