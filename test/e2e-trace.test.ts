@@ -300,6 +300,19 @@ test("e2e_trace routes: without a token the Builder MCP issues one for the graph
   assert.ok(!JSON.stringify(r.body).includes("oat_v1."), "the token is not sent back");
 });
 
+test("2026-11-30: a Studio graph token may be smg_v1.… (pasted or issued); a refusal carries Studio's own words", async () => {
+  let answer: unknown = { "token-id": "t2", secret: "smg_v1.test-graph-token", record: {} };
+  const { call, store } = routes({ async call() { return answer; } });
+  const issued = await call("PUT", "/api/services/c250/trace-sources/e2e_trace", { graph: "demo/e2e-trace" });
+  assert.deepEqual([issued.status, issued.body.issued], [200, true]);
+  assert.ok(!JSON.stringify(store.traceSource("c250", E2E_ID)!.body).includes("smg_v1."), "kept sealed");
+  assert.equal((await call("PUT", "/api/services/c250/trace-sources/e2e_trace", { graph: "demo/e2e-trace", token: "smg_v1.pasted-graph-token" })).status, 200);
+  answer = { error: { findings: [{ code: "tools.graph/refused", message: "Unknown Studio graph" }] } };
+  const refused = await call("PUT", "/api/services/c250/trace-sources/e2e_trace", { graph: "e2e-trace" });
+  assert.deepEqual([refused.status, refused.body.error.code], [502, "e2e/issue"]);
+  assert.match(refused.body.error.message, /Studio said: .*Unknown Studio graph/);
+});
+
 test("2026-11-22: the failure records for e2e-failed, and the schedules look kind model shows the AI", async () => {
   const { store, source } = configured();
   const got = await source.failures("c250", ago(3600), NOW.toISOString());

@@ -5,7 +5,7 @@
 import type { Context, Hono } from "hono";
 import type { Permission, Principal } from "../../auth.ts";
 import type { Actor, Store } from "../../store.ts";
-import { E2E_ID, E2eError, type E2eTraceSource } from "./e2e-trace.ts";
+import { E2E_ID, E2eError, GRAPH_TOKEN, type E2eTraceSource } from "./e2e-trace.ts";
 import { emptyModel } from "./model.ts";
 
 type Reject = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 429 | 503, code: string, message: string, details?: string[]) => Response;
@@ -51,7 +51,7 @@ export function mountE2eTrace(api: Hono, d: E2eRouteDeps) {
     const graph = typeof body?.graph === "string" ? body.graph.trim() : "";
     if (!GRAPH.test(graph)) return d.reject(c, 400, "e2e/graph", "graph is the Studio graph's name, or workspace/name.");
     const token = typeof body?.token === "string" && body.token.trim() ? body.token.trim() : undefined;
-    if (token !== undefined && !/^oat_v1\.[A-Za-z0-9._~+/=-]{10,2000}$/.test(token)) return d.reject(c, 400, "e2e/token", "token is a Studio graph token (oat_v1.…), or leave it out to have one issued.");
+    if (token !== undefined && !GRAPH_TOKEN.test(token)) return d.reject(c, 400, "e2e/token", "token is a Studio graph token (smg_v1.… or oat_v1.…), or leave it out to have one issued.");
     try {
       const { issued } = await d.source.configure(id, graph, token, d.actorOf(p));
       return c.json({ ...view(id, p), issued, check: await d.source.check(id) });

@@ -16,6 +16,9 @@ import type { AdapterAnswer, Capabilities, EvidenceAdapter, KeyQuery, ObservedEv
 import { emptyModel, type Business, type Endpoint, type Step, type TraceModel } from "./model.ts";
 
 export const E2E_ID = "e2e_trace";
+/** A Studio graph token: oat_v1.… (Studio before 2026-11) or smg_v1.… (the owner's server, 2026-11-30). */
+export const GRAPH_TOKEN = /^(?:oat|smg)_v1\.[A-Za-z0-9._~+/=-]{10,2000}$/;
+const GRAPH_TOKEN_IN = /(?:oat|smg)_v1\.[A-Za-z0-9._~+/=-]+/;
 /** The key names the adapter answers, and the saved query each is run with. */
 const QUERY_BY_KEY: Record<string, { query: string; param: string }> = {
   correlation_id: { query: "e2e_records_by_correlation", param: "correlation_id" },
@@ -124,8 +127,11 @@ export class E2eTraceSource {
     if (!token) {
       if (!this.d.builder) throw new E2eError(503, "e2e/no-builder", "Studio's Builder MCP is not configured (DEPLOYER_STUDIO_BUILDER_URL, DEPLOYER_STUDIO_TOKEN_FILE): paste a graph token instead.");
       const answer = await this.d.builder.call("issue_graph_token", { graph, label: `open-atlas-deployer ${service} e2e_trace` });
-      token = JSON.stringify(answer).match(/oat_v1\.[A-Za-z0-9._~+/=-]+/)?.[0];
-      if (!token) throw new E2eError(502, "e2e/issue", "Studio issued no graph token (check the graph name and that the workspace token may edit it).");
+      // The token is the answer's secret; older Studios only put it somewhere in the text (oat_v1.…, smg_v1.… since 2026-11).
+      const secret = (answer as { secret?: unknown } | null)?.secret;
+      token = typeof secret === "string" && GRAPH_TOKEN.test(secret) ? secret : JSON.stringify(answer).match(GRAPH_TOKEN_IN)?.[0];
+      // Studio's own words when it issued none (no token in them, or it would have been found).
+      if (!token) throw new E2eError(502, "e2e/issue", `Studio issued no graph token (check the graph name and that the workspace token may edit it). Studio said: ${JSON.stringify(answer).slice(0, 500)}`);
       issued = true;
     }
     this.d.store.setTraceSource(service, E2E_ID, { graph, token: this.d.box!.seal(token) }, actor);
