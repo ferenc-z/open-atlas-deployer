@@ -35,6 +35,8 @@ export interface Preview {
   exits: { segment: string; label: string; component?: string }[];
   gaps: PreviewGap[];
   notes?: string[];
+  /** The services whose schedule definitions were not read (no e2e_trace source, or reading failed). */
+  unscheduled?: { service: string; reason: "not-configured" | "failed" }[];
 }
 
 /** A link the person pasted; `service` is the hint for an address Deployer cannot place (7.6). */
@@ -56,6 +58,8 @@ export interface RegDraft {
   /** The registered business this draft changes; null for a new one. */
   flow: string | null;
   createdBy: string; name: string | null;
+  /** The person's own description of the business (optional); the assistant reads it first. */
+  description?: string | null;
   groups: RegDraftGroup[]; handoffs: RegDraftHandoff[];
   places: { schedule: string; worker: string; service: string | null; group: string | null; quote: string }[];
   /** The last preview the chaining made; null until the AI (or the page) asks for one. */
@@ -64,7 +68,8 @@ export interface RegDraft {
   analysis?: RegAnalysis | null;
   createdAt: string; updatedAt: string;
 }
-/** One thing the assistant is not certain of: the person says Yes (confirm) or No (tells the assistant, which corrects it). */
+/** One thing the assistant is not certain of: the person says Yes (confirm) or No (tells the assistant, which rewrites it;
+ *  "corrected" = rewritten after a No, waiting for a Yes again). */
 export interface RegClaim {
   id: string; sentence: string; why: string; basis: string;
   edge?: { from?: string; to?: string; handoff?: string; system?: string };

@@ -201,7 +201,7 @@ dialog.ops-dialog .err { padding: 10px 12px; border-radius: 8px; background: #FD
 .ops .rg-box.shared { border-style: dashed; border-color: #7DBB90; background: #F3FAF5; }
 .ops .rg-box.stuck { border-color: #C98A1B; }
 .ops .rg-box.gap { border: 1px dashed #BA7517; background: #FFFBF2; color: #854F0B; }
-.ops .rg-gapq { border-top: 1px solid #EFEFEA; padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.ops .rg-gapq { border: 1px solid #C98A1B; border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 /* Step 2 with the assistant (7.9, owner 2026-11-29): story, simple path, claims to confirm. */
 .ops .rg-ai { display: flex; flex-direction: column; gap: 10px; }
 .ops .rg-story { margin: 0; font-size: 15px; line-height: 1.7; }
@@ -212,7 +212,21 @@ dialog.ops-dialog .err { padding: 10px 12px; border-radius: 8px; background: #FD
 .ops .rg-stale { color: #854F0B; }
 .ops .rg-claims { display: flex; flex-direction: column; gap: 8px; }
 .ops .rg-claim { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 2px solid #C98A1B; background: #FFFBF2; border-radius: 10px; font-size: 14px; line-height: 1.6; }
-.ops .rg-claim.confirmed, .ops .rg-claim.corrected { border: 1px solid #DDD; background: #FAFAF8; }
+.ops .rg-claim.confirmed { border: 1px solid #DDD; background: #FAFAF8; }
+/* Register v3 (prototype Register-v3.html, 2026-11-30): the steps left, one chat for the draft in its own column right. */
+.ops .rg-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.ops .rg-layout.with-chat { grid-template-columns: minmax(0, 1fr) clamp(300px, 36%, 440px); }
+.ops .rg-layout.with-chat .rg-page { max-width: none; }
+.ops .rg-page { min-width: 0; }
+.ops .rg-chat-panel { position: sticky; top: 16px; height: calc(100vh - 32px); display: flex; flex-direction: column; min-width: 0; background: #fff; border: 1px solid #E3E3DE; border-radius: 12px; overflow: hidden; }
+.ops .rg-chat-head { padding: 12px 14px; border-bottom: 1px solid #EFEFEA; display: flex; flex-direction: column; gap: 6px; }
+.ops .rg-chat-panel iframe { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; }
+.ops .rg-chat-panel .assistant-hint { padding: 10px 14px; background: #F6F6F3; font-size: 13px; }
+.ops .rg-ctx { align-self: flex-start; font-size: 12.5px; background: #EEEEEA; border-radius: 999px; padding: 2px 10px; }
+.ops .rg-claim.asking, .ops .rg-gapq.asking { box-shadow: 0 0 0 2px #1F4FB8; }
+.ops .rg-sec { display: flex; flex-direction: column; gap: 8px; }
+.ops .rg-notice { background: #FFF1D6; color: #8A5300; border-radius: 8px; padding: 8px 12px; font-size: 13px; line-height: 1.5; }
+@media (max-width: 760px) { .ops .rg-layout.with-chat { grid-template-columns: minmax(0, 1fr); } .ops .rg-chat-panel { position: static; height: 70vh; } }
 .ops .rg-send { flex: 1 1 260px; font-family: ui-monospace, monospace; font-size: 13px; }
 .ops .rg-manual > summary { cursor: pointer; color: #555; }
 .ops .rg-manual-body { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; }

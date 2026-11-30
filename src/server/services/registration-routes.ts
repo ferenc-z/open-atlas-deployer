@@ -29,25 +29,27 @@ export interface RegistrationRouteDeps {
 }
 
 /** Actions that write need a request_id (§7.5): the caller's own string, kept for retries by the MCP layer. */
-const WRITES = new Set(["add", "remove", "rename", "unregister", "commit", "declare-handoff", "place-worker", "explain", "confirm"]);
+const WRITES = new Set(["add", "remove", "rename", "unregister", "commit", "declare-handoff", "place-worker", "explain", "confirm", "describe"]);
 /** preview writes nothing (a draft's keeps its result); shared needs a request_id only with commit: true. */
 const ACTIONS = new Set([...WRITES, "preview", "shared"]);
 /** What a draft takes (commit makes it a business). */
-const DRAFTABLE = new Set(["add", "remove", "rename", "declare-handoff", "preview", "place-worker", "commit", "explain", "confirm"]);
-/** §7.9: the assistant's understanding (explain) and a person's Yes to one of its claims (confirm) exist on drafts only. */
-const DRAFT_ONLY = new Set(["explain", "confirm"]);
+const DRAFTABLE = new Set(["add", "remove", "rename", "declare-handoff", "preview", "place-worker", "commit", "explain", "confirm", "describe"]);
+/** §7.9: the assistant's understanding (explain), a person's Yes to one of its claims (confirm) and the person's description
+ *  of the business (describe) exist on drafts only. */
+const DRAFT_ONLY = new Set(["explain", "confirm", "describe"]);
 
 /** §7.9 (step 6): the Assistant's key changes drafts only; a person commits them on the page (a draft of a business's
  *  changes too), and unregisters. shared with commit stays open to it: the owner agrees in the conversation first. */
 const isAssistant = (p: Principal) => p.via === "service" && p.keyKind !== "checkup";
 function personOnly(action: string, drafted: boolean): RegError | null {
   if (action === "confirm") return new RegError("register/person-only", "A person confirms the assistant's claims on the page (Yes / No): ask the owner, do not confirm them yourself.");
+  if (action === "describe") return new RegError("register/person-only", "The description is the owner's own words, written on the page: read it with show, do not write it.");
   if (action === "commit" || action === "unregister") return new RegError("register/person-only", `register ${action} is done by a person on the page${action === "commit" ? " (Register / confirm the changes)" : " (Unregister on the business's page)"}: tell the owner it is ready, do not do it.`);
   if (WRITES.has(action) && !drafted) return new RegError("register/person-only", `Change a registered business through a draft: make one with action draft and flow, change the draft (${action} with draft), and the owner confirms it on the page.`);
   return null;
 }
 
-const draftBody = (d: RegistrationDraft) => ({ draft: d.id, flow: d.flow, createdBy: d.createdBy, name: d.name, groups: d.groups, handoffs: d.handoffs, places: d.places, preview: d.preview, analysis: analysisView(d), createdAt: d.createdAt, updatedAt: d.updatedAt });
+const draftBody = (d: RegistrationDraft) => ({ draft: d.id, flow: d.flow, createdBy: d.createdBy, name: d.name, description: d.description, groups: d.groups, handoffs: d.handoffs, places: d.places, preview: d.preview, analysis: analysisView(d), createdAt: d.createdAt, updatedAt: d.updatedAt });
 
 export function mountRegistrations(api: Hono, d: RegistrationRouteDeps) {
   // Before /:action, which would take "drafts" for an action.
@@ -115,7 +117,7 @@ export function mountRegistrations(api: Hono, d: RegistrationRouteDeps) {
     if (p instanceof Response) return p;
     if (p.keyKind === "checkup") return d.reject(c, 403, "auth/forbidden", "The check-up's key only reads: it cannot register businesses.");
     const action = c.req.param("action");
-    if (!ACTIONS.has(action)) return d.reject(c, 404, "register/unknown-action", `No action ${action}: preview, commit, add, remove, rename, declare-handoff, place-worker, explain, confirm, shared, unregister.`);
+    if (!ACTIONS.has(action)) return d.reject(c, 404, "register/unknown-action", `No action ${action}: preview, commit, add, remove, rename, declare-handoff, place-worker, explain, confirm, describe, shared, unregister.`);
     const raw = await c.req.json().catch(() => null);
     const b = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null) as Record<string, unknown> | null;
     if (!b) return fail(c, new RegError("register/bad-request", "The body is a JSON object."));
@@ -143,6 +145,7 @@ export function mountRegistrations(api: Hono, d: RegistrationRouteDeps) {
           case "place-worker": return c.json(d.registrations.placeWorker({ draft: b.draft }, b, actor));
           case "explain": return c.json(d.registrations.draftExplain(b.draft, b, actor));
           case "confirm": return c.json(d.registrations.draftConfirm(b.draft, b.claim, actor));
+          case "describe": return c.json(d.registrations.draftDescribe(b.draft, b.description));
           default: return c.json(d.registrations.draftDeclareHandoff(b.draft, b, actor));
         }
       }

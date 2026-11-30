@@ -249,9 +249,22 @@ test("register explain (§7.9): the Assistant writes its understanding back, a p
   assert.equal((await t.http("dpk_owner", "GET", `registrations/drafts/${d}`)).body.analysis.stale, true);
   assert.equal((await t.http("dpk_owner", "POST", "registrations/confirm", { draft: d, claim: B, request_id: "c5" })).body.error, "register/analysis-stale");
 
-  // After the owner's No the assistant re-checks and writes back, marking the claim corrected; then Register goes through.
-  const fixed = (await t.register("dps_assistant", { action: "explain", draft: d, claims: [{ ...claim, id: A }, { id: B, sentence: "另有一路写到归档目录。", why: "负责人说的。", basis: "look components：第二个 PutFile", corrected: true }] })).value.analysis;
-  assert.deepEqual([fixed.stale, fixed.open, fixed.claims[1].state], [false, 0, "corrected"]);
-  const done = (await t.register("dpk_owner", { action: "commit", draft: d, name: "对账" })).value;
+  // After the owner's No the assistant re-checks and writes back, marking the claim corrected: it waits for the owner's Yes
+  // again (owner 2026-11-30).
+  const rewrite = () => t.register("dps_assistant", { action: "explain", draft: d, claims: [{ ...claim, id: A }, { id: B, sentence: "另有一路写到归档目录。", why: "负责人说的。", basis: "look components：第二个 PutFile", corrected: true }] });
+  const fixed = (await rewrite()).value.analysis;
+  assert.deepEqual([fixed.stale, fixed.open, fixed.claims[1].state], [false, 1, "corrected"]);
+  assert.equal((await t.register("dpk_owner", { action: "commit", draft: d, name: "对账" })).value.finding.code, "register/claims-open");
+
+  // The owner's description (owner 2026-11-30): the assistant reads it (show) but cannot write it; a change makes the analysis stale.
+  assert.equal((await t.http("dps_assistant", "POST", "registrations/describe", { draft: d, description: "x", request_id: "d0" })).body.error, "register/person-only");
+  const said = (await t.http("dpk_owner", "POST", "registrations/describe", { draft: d, description: "  对账数据收进来后写到共享目录，另一路归档。 ", request_id: "d1" })).body;
+  assert.equal(said.description, "对账数据收进来后写到共享目录，另一路归档。");
+  const shown = (await t.register("dps_assistant", { action: "show", draft: d })).value;
+  assert.deepEqual([shown.description, shown.analysis.stale], [said.description, true]);
+  assert.equal((await t.http("dpk_owner", "POST", "registrations/describe", { draft: d, description: "长".repeat(4001), request_id: "d2" })).body.error, "register/bad-request");
+  assert.equal((await rewrite()).value.analysis.stale, false, "written again against the description");
+  assert.equal((await t.http("dpk_owner", "POST", "registrations/confirm", { draft: d, claim: B, request_id: "c6" })).body.open, 0);
+  const done =(await t.register("dpk_owner", { action: "commit", draft: d, name: "对账" })).value;
   assert.match(done.flow, /^flw_/, JSON.stringify(done));
 });

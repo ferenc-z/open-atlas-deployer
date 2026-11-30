@@ -121,6 +121,9 @@ export interface PreviewGap {
 export interface Preview {
   name: string; groups: PreviewGroup[]; segments: PreviewSegment[]; layers: string[][]; edges: PreviewEdge[];
   entries: PreviewEnd[]; exits: PreviewEnd[]; gaps: PreviewGap[]; notes: string[];
+  /** The services whose schedule definitions were not read (no e2e_trace source, or reading it failed); set by the
+   *  register chaining, absent when every service's were read. */
+  unscheduled?: { service: string; reason: "not-configured" | "failed" }[];
 }
 
 // --- the chain ----------------------------------------------------------------------------------------------------

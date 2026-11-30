@@ -136,6 +136,7 @@ test("preview of a draft: kept on the draft; an unplaced worker comes with candi
   await regs.draftAdd(d.id, [link(M), link(L)], admin);
   const p = await chains.preview({ draft: d.id });
   assert.deepEqual(store.registrationDraft(d.id)!.preview, JSON.parse(JSON.stringify(p)), "the draft keeps the last preview");
+  assert.equal(p.unscheduled, undefined, "every service's schedule definitions were read");
   const unplaced = p.gaps.filter((x) => x.kind === "worker-unplaced");
   assert.deepEqual(unplaced.map((x) => x.worker?.name), ["Loader", "java_side"]);
   assert.deepEqual(unplaced[0]!.places, [{ service: "n1", group: { id: L, name: "load_stage" }, basis: "processor-name", processor: "Loader" }]);
@@ -169,6 +170,11 @@ test("preview of a business: worker places kept in worker_places with a history 
   await down.regs.add("flw_load", [link(M), link(L)], admin);
   const p = await down.chains.preview({ flow: "flw_load" });
   assert.ok(p.notes.some((n) => /Studio down/.test(n)), p.notes.join(" | "));
+  assert.deepEqual(p.unscheduled, [{ service: "n1", reason: "failed" }], "the page says which service's schedule definitions were not read");
+  const none = setup();
+  none.store.putFlow(flow("flw_load", "装载"));
+  await none.regs.add("flw_load", [link(M), link(L)], admin);
+  assert.deepEqual((await none.chains.preview({ flow: "flw_load" })).unscheduled, [{ service: "n1", reason: "not-configured" }]);
   assert.deepEqual(p.gaps.filter((x) => x.kind === "worker-unplaced"), []);
   // Unregistering the business takes its places with it.
   regs.unregister({ flow: "flw_load" }, admin);

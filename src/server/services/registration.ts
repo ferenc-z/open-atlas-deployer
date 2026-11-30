@@ -177,19 +177,23 @@ export const SENTENCE_MAX = 500;
 export const WHY_MAX = 1000;
 const CLAIM_ID = /^cl_[0-9a-f]{12}$/;
 
-/** What an analysis is written against: the draft's groups and told hand-overs. Any change to them makes it stale. */
-export function draftBasis(d: Pick<RegistrationDraft, "groups" | "handoffs">): string {
+/** What an analysis is written against: the draft's groups, told hand-overs and the person's description. Any change to
+ *  them makes it stale. A draft without a description hashes as before the description existed. */
+export function draftBasis(d: Pick<RegistrationDraft, "groups" | "handoffs"> & { description?: string | null }): string {
   const groups = d.groups.map((g) => `${g.service}\0${g.group.id}`).sort();
   const handoffs = [...d.handoffs].sort((a, b) => a.id.localeCompare(b.id)).map((h) => [h.id, h.from, h.to, h.quote]);
-  return createHash("sha256").update(JSON.stringify([groups, handoffs])).digest("hex").slice(0, 16);
+  return createHash("sha256").update(JSON.stringify(d.description ? [groups, handoffs, d.description] : [groups, handoffs])).digest("hex").slice(0, 16);
 }
 
+export const DESCRIPTION_MAX = 4000;
+
 export interface AnalysisView extends DraftAnalysis { stale: boolean; open: number }
-/** The analysis as the page and the assistant read it: stale (its claims cannot be confirmed) and how many claims wait. */
+/** The analysis as the page and the assistant read it: stale (its claims cannot be confirmed) and how many claims wait for
+ *  a person's Yes: open ones and the ones rewritten after a No (owner 2026-11-30: a rewrite is confirmed again). */
 export function analysisView(d: RegistrationDraft): AnalysisView | null {
   const a = d.analysis;
   if (!a) return null;
-  return { ...a, stale: a.against !== draftBasis(d), open: a.claims.filter((c) => c.state === "open").length };
+  return { ...a, stale: a.against !== draftBasis(d), open: a.claims.filter((c) => c.state !== "confirmed").length };
 }
 
 const text = (v: unknown, max: number, what: string): string => {
@@ -495,14 +499,26 @@ export class Registrations {
     if (!c) throw new RegError("register/not-found", `The analysis has no claim ${String(claim)}.`);
     const claims = d.analysis!.claims.map((x): DraftClaim => (x.id === c.id ? { ...x, state: "confirmed", confirmedBy: actor.id, confirmedAt: new Date().toISOString() } : x));
     this.store.setRegistrationDraftAnalysis(d.id, { ...d.analysis!, claims });
-    return { draft: d.id, claim: c.id, open: claims.filter((x) => x.state === "open").length };
+    return { draft: d.id, claim: c.id, open: claims.filter((x) => x.state !== "confirmed").length };
   }
 
-  /** Commit's extra rule (§7.9): every claim of an analysis that is not stale is confirmed or corrected. */
+  /** describe (§7.9, owner 2026-11-30): the person's own description of the business (empty clears it). The assistant reads
+   *  it before the canvas; changing it makes the analysis stale. */
+  draftDescribe(id: unknown, description: unknown): { draft: string; description: string | null } {
+    const d = this.draft(id);
+    if (description !== null && typeof description !== "string") throw new RegError("register/bad-request", "description is text (empty clears it).");
+    const next = typeof description === "string" && description.trim() ? description.trim() : null;
+    if (next && next.length > DESCRIPTION_MAX) throw new RegError("register/bad-request", `description is at most ${DESCRIPTION_MAX} characters.`);
+    if (next !== d.description) this.store.setRegistrationDraftDescription(d.id, next);
+    return { draft: d.id, description: next };
+  }
+
+  /** Commit's extra rule (§7.9): every claim of an analysis that is not stale is confirmed by a person (a claim rewritten
+   *  after a No waits for a Yes again). */
   checkClaims(d: RegistrationDraft) {
     const view = analysisView(d);
     if (!view || view.stale || view.open === 0) return;
-    const open = view.claims.filter((c) => c.state === "open");
+    const open = view.claims.filter((c) => c.state !== "confirmed");
     throw new RegError("register/claims-open", `${open.length} of the assistant's claim${open.length > 1 ? "s wait" : " waits"} for a Yes or a No: ${open.slice(0, 3).map((c) => c.sentence).join(" ")}`, { claims: open });
   }
 

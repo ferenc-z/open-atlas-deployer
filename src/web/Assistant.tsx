@@ -104,7 +104,7 @@ export function pageContext(environment: string | undefined, page: string, extra
  *  drawer and the Register page are both this: the drawer the environment's one chat, the Register page one chat per draft (`conversation`). `onState`
  *  says whether the chat has said "ready" (loading), or has not after 10 seconds (slow: unreachable, or a certificate this
  *  browser does not trust), so a page can fall back to something that works without it. */
-export function AssistantFrame({ workbenchUrl, environment, context, actions, onState, conversation, ask }: { workbenchUrl: string; environment?: string; context: Record<string, string>; actions: HostActions; onState?: (state: "loading" | "ready" | "slow") => void; conversation?: string; ask?: string }) {
+export function AssistantFrame({ workbenchUrl, environment, context, actions, onState, conversation, ask, askSeq }: { workbenchUrl: string; environment?: string; context: Record<string, string>; actions: HostActions; onState?: (state: "loading" | "ready" | "slow") => void; conversation?: string; ask?: string; askSeq?: number }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const base = new URL(workbenchUrl, window.location.href);
   const origin = base.origin;
@@ -135,8 +135,9 @@ export function AssistantFrame({ workbenchUrl, environment, context, actions, on
     return () => window.removeEventListener("message", onMessage);
   }, [origin, actions, contextKey, ask]);
   useEffect(() => { send({ type: "workbench-chat:context", pageContext: context }); }, [contextKey]);
-  // The question the page wants asked goes into the chat box (workbench-chat:ask); the person presses send.
-  useEffect(() => { if (ready && ask) send({ type: "workbench-chat:ask", text: ask }); }, [ask]);
+  // The question the page wants asked goes into the chat box (workbench-chat:ask); the person presses send. askSeq puts the
+  // same question in again (the same button pressed twice).
+  useEffect(() => { if (ready && ask) send({ type: "workbench-chat:ask", text: ask }); }, [ask, askSeq]);
   return (
     <>
       {!ready && slow && (

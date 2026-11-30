@@ -3,6 +3,25 @@
 A tag `v<version>` publishes the image and the GitHub release (`.github/workflows/release.yml`); the release notes are
 the section of this file under `## <version>`. A version with a `-` (such as `0.1.0-rc.1`) is a pre-release.
 
+## Unreleased
+
+- Register a business (prototype Register-v3.html): the steps on the left and one assistant chat for the draft in a column
+  of its own on the right (below the steps on a phone). Analyze, a claim's No and a gap's "Ask the assistant" only put
+  their question into that chat. Step 2 reads top to bottom: the result and one path, the claims to confirm, the
+  hand-overs still to connect (no longer folded under "Without the assistant"), each gap's error under it. The page no
+  longer shows "Still missing: OMA".
+- Register step 1 takes an optional description of the business in the owner's words (`POST /api/registrations/describe`,
+  a person only; `description` on the draft). The assistant reads it first; changing it makes the analysis stale.
+- A claim the assistant rewrote after the owner's No (`corrected`) waits for the owner's Yes again; Register waits for it.
+- The preview names the services whose schedule definitions were not read (`unscheduled`: no e2e_trace source, or reading
+  failed), and step 2 says so.
+
+### After upgrading
+
+- [ ] OMA: republish the Deploy Assistant (Skill `nifi-ops` and the `register` tool: read the draft's description first,
+  claims are statements only, a corrected claim is confirmed again). Run `bin/publish-assistant.ts` against this
+  environment's OMA, then point `DEPLOYER_OMA_AGENT` and the Workbench Business Agent "Deploy Assistant" at the new agent.
+
 ## 0.3.0-rc.21
 
 - A certificate version whose truststore does not trust the certificate in use is no longer refused when making its

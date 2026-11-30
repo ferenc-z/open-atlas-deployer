@@ -146,14 +146,14 @@ export class RegisterChain {
   }
 
   /** The schedule definitions through the e2e sources of these services (the environment's, read once each, merged). */
-  private async scheduleRows(services: string[], notes: string[]): Promise<ScheduleRows | undefined> {
-    if (!this.d.schedules) return undefined;
+  private async scheduleRows(services: string[], notes: string[], missing: NonNullable<Preview["unscheduled"]>): Promise<ScheduleRows | undefined> {
+    if (!this.d.schedules) { missing.push(...services.map((service) => ({ service, reason: "not-configured" as const }))); return undefined; }
     const headers = new Map<string, Row>(), details = new Map<string, Row>();
     let any = false;
     for (const s of services) {
       let got: ScheduleRows | null;
-      try { got = await this.d.schedules(s); } catch (error) { notes.push(`${s} 的 e2e_trace schedule 定义没读到（${(error as Error).message}），这次没按 schedule 串。`); continue; }
-      if (!got) continue;
+      try { got = await this.d.schedules(s); } catch (error) { notes.push(`${s} 的 e2e_trace schedule 定义没读到（${(error as Error).message}），这次没按 schedule 串。`); missing.push({ service: s, reason: "failed" }); continue; }
+      if (!got) { missing.push({ service: s, reason: "not-configured" }); continue; }
       any = true;
       for (const h of got.headers) headers.set(String(h.schedule_id), h);
       for (const r of got.details) details.set(`${r.schedule_id}|${r.schedule_seq}|${r.worker_id}`, r);
@@ -183,8 +183,8 @@ export class RegisterChain {
         for (const p of g.path ?? []) near.add(`${svc}\0${p.id}`);
       }
     }
-    const notes: string[] = [];
-    const schedules = await this.scheduleRows([...byService.keys()], notes);
+    const notes: string[] = [], missing: NonNullable<Preview["unscheduled"]> = [];
+    const schedules = await this.scheduleRows([...byService.keys()], notes, missing);
     const senders = sendersOf(services.map((s) => ({ service: s.id, topology: (this.d.store.latestTopology(s.id)?.body as Topology | undefined) ?? null })))
       .filter((x) => !near.has(`${x.service}\0${x.group.id}`));
     const p = chain({
@@ -195,6 +195,7 @@ export class RegisterChain {
     });
     if (!schedules && !notes.length) notes.push(this.d.schedules ? "这些服务没有配置 e2e_trace 或没读到 schedule 定义，这次只按画布串，没有 schedule 这部分。" : "这个 Deployer 没接 e2e_trace，这次只按画布串，没有 schedule 这部分。");
     p.notes.push(...notes);
+    if (missing.length) p.unscheduled = missing;
     return p;
   }
 
