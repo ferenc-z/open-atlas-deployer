@@ -3,7 +3,7 @@
 A tag `v<version>` publishes the image and the GitHub release (`.github/workflows/release.yml`); the release notes are
 the section of this file under `## <version>`. A version with a `-` (such as `0.1.0-rc.1`) is a pre-release.
 
-## Unreleased
+## 0.3.0-rc.22
 
 - Register a business (prototype Register-v3.html): the steps on the left and one assistant chat for the draft in a column
   of its own on the right (below the steps on a phone). Analyze, a claim's No and a gap's "Ask the assistant" only put
