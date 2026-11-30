@@ -148,7 +148,8 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
       {problems.length > 0 && <div className="rg-problem"><b>Cannot use ({problems.length})</b>{problems.map((p) => <span key={p}>{p}</span>)}</div>}
       <PathLine preview={preview} chain={chain} />
       {preview.gaps.map((g, i) => (
-        <div key={`${g.id}:${draft!.handoffs.length}:${draft!.groups.length}:${draft!.places.length}`} className="rg-gapq">
+        // Gap ids are positions: the group and kind tell a different gap at the same place, so the form starts again when the newer picture arrives.
+        <div key={`${g.id}:${g.segment}:${g.kind}:${draft!.handoffs.length}:${draft!.groups.length}:${draft!.places.length}`} className="rg-gapq">
           <b style={{ fontSize: 13 }}>Gap {i + 1} of {preview.gaps.length}</b>
           <GapForm gap={g} preview={preview} busy={busy}
             onHandoff={(a) => { const h = handoffOf(preview, g, a); if (!h) return setError(isIncoming(g.kind) ? "Choose where it comes from, which part sends it, and say it in your words." : "Say which part sends it, where it goes, and say it in your words."); void change(() => biz.declareHandoff(draft!.draft, h)); }}
