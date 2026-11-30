@@ -13,6 +13,9 @@ the section of this file under `## <version>`. A version with a `-` (such as `0.
 - Register step 1 takes an optional description of the business in the owner's words (`POST /api/registrations/describe`,
   a person only; `description` on the draft). The assistant reads it first; changing it makes the analysis stale.
 - A claim the assistant rewrote after the owner's No (`corrected`) waits for the owner's Yes again; Register waits for it.
+- `register explain` without `claims` keeps the claims written before (as `story` already did), so the assistant writes
+  the story and the claims in two short calls; the Skill keeps the story to 3 sentences and at most 5 claims (one model
+  answer stayed over its 4096-token output budget and wrote nothing).
 - The preview names the services whose schedule definitions were not read (`unscheduled`: no e2e_trace source, or reading
   failed), and step 2 says so.
 

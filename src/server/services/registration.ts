@@ -450,10 +450,12 @@ export class Registrations {
     const d = this.draft(id);
     const was = d.analysis;
     const story = b.story === undefined && was ? was.story : text(b.story, STORY_MAX, "story (one paragraph: where the data enters, which groups, where it leaves)");
-    if (!Array.isArray(b.claims) || b.claims.length > CLAIMS_MAX) throw new RegError("register/bad-request", `claims is a list of 0 to ${CLAIMS_MAX} {id?, sentence, why, basis, edge?, corrected?} (only what you are not certain of).`);
+    // Left out, the claims written before are kept as they are (owner 2026-11-30: the story and the claims may be written
+    // in two calls, so no one answer is long).
+    if (b.claims !== undefined && (!Array.isArray(b.claims) || b.claims.length > CLAIMS_MAX)) throw new RegError("register/bad-request", `claims is a list of 0 to ${CLAIMS_MAX} {id?, sentence, why, basis, edge?, corrected?} (only what you are not certain of), or left out to keep the ones written before.`);
     const name = b.name === undefined || b.name === null ? (b.name === null ? null : was?.name ?? null) : this.checkName(b.name);
     const seen = new Set<string>();
-    const claims = b.claims.map((raw, i): DraftClaim => {
+    const claims = b.claims === undefined ? (was?.claims ?? []) : (b.claims as unknown[]).map((raw, i): DraftClaim => {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new RegError("register/bad-request", `claims[${i}] is {id?, sentence, why, basis, edge?, corrected?}.`);
       const c = raw as Record<string, unknown>;
       const sentence = text(c.sentence, SENTENCE_MAX, `claims[${i}].sentence`), why = text(c.why, WHY_MAX, `claims[${i}].why`), basis = text(c.basis, WHY_MAX, `claims[${i}].basis (what you checked: ports, counts, processor targets)`);

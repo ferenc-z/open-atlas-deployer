@@ -215,7 +215,7 @@ test("register explain (§7.9): the Assistant writes its understanding back, a p
   const claim = { sentence: "对账收的数据最后交给对账系统。", why: "PutFile 的目录就是对账系统读的目录。", basis: "看了 PutFile 的目录；上一小时写出 12 个文件。", edge: { handoff: hof } };
 
   // Validation: claims is required (the tool says so), sizes are checked, an edge names a hand-over the draft has.
-  assert.equal((await t.register("dps_assistant", { action: "explain", draft: d, story: "x" })).value.finding.code, "mcp/arguments");
+  assert.equal((await t.register("dps_assistant", { action: "explain", draft: d })).value.finding.code, "mcp/arguments");
   assert.equal((await t.register("dps_assistant", { action: "explain", draft: d, story: "x", claims: [{ ...claim, sentence: "长".repeat(501) }] })).value.finding.code, "register/bad-request");
   assert.equal((await t.register("dps_assistant", { action: "explain", draft: d, claims: [] })).value.finding.code, "register/bad-request", "the first one needs a story");
   assert.equal((await t.register("dps_assistant", { action: "explain", draft: d, story: "x", claims: [{ ...claim, edge: { handoff: "hof_000000000000" } }] })).value.finding.code, "register/bad-handoff");
@@ -242,7 +242,11 @@ test("register explain (§7.9): the Assistant writes its understanding back, a p
   const again = (await t.register("dps_assistant", { action: "explain", draft: d, claims: [{ ...claim, id: A }, { sentence: "没有别的出口。", why: "组里只有一个 PutFile。", basis: "look components" }] })).value.analysis;
   assert.deepEqual(again.claims.map((c: { state: string }) => c.state), ["confirmed", "open"]);
   assert.equal(again.story, "数据从对账收进来，处理后写给对账系统。", "the story is kept when left out");
+  assert.equal(again.name, "对账", "the name is kept when left out");
   const B = again.claims[1].id as string;
+  // Two calls (owner 2026-11-30): the story alone keeps the claims as they are, the claims alone keep the story.
+  const storyOnly = (await t.register("dps_assistant", { action: "explain", draft: d, story: "对账数据收进来，写给对账系统。" })).value.analysis;
+  assert.deepEqual([storyOnly.story, storyOnly.claims.map((c: { id: string; state: string }) => [c.id, c.state])], ["对账数据收进来，写给对账系统。", [[A, "confirmed"], [B, "open"]]]);
 
   // The hand-overs change: the analysis is stale, its claims cannot be confirmed, and it does not hold Register up.
   await t.register("dps_assistant", { action: "declare-handoff", draft: d, replace: hof, from: { service: "n1", group: C, component: gap.component }, to: { system: "对账系统" }, quote: "负责人说：写到对账系统的共享目录" });
