@@ -3,7 +3,7 @@
 A tag `v<version>` publishes the image and the GitHub release (`.github/workflows/release.yml`); the release notes are
 the section of this file under `## <version>`. A version with a `-` (such as `0.1.0-rc.1`) is a pre-release.
 
-## Unreleased
+## 0.3.0-rc.21
 
 - A certificate version whose truststore does not trust the certificate in use is no longer refused when making its
   draft: a cluster changes with the whole cluster stopped, a standalone instance has no other nodes (a notice only).
