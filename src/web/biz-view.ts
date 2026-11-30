@@ -146,6 +146,12 @@ export const isIncoming = (kind: GapKind): boolean => kind === "entry-unregister
 
 /** `dir` is for a part not joined to the rest (disconnected): the data goes out of this part into `from`, or comes in from it (the default). */
 export interface GapAnswer { from: string; component: string; quote: string; system: string; dir?: "in" | "out" }
+/** The processors a gap's answer can name: data coming in is sent by a part of the group it comes from (that group's
+ *  exits), not by this group's own exits (`gap.candidates`). */
+export function gapChoices(p: Preview, gap: PreviewGap, a: Pick<GapAnswer, "from" | "dir">): { component: string; name: string }[] {
+  if (isIncoming(gap.kind) && a.dir !== "out") return p.exits.filter((x) => x.segment === a.from && x.component).map((x) => ({ component: x.component!, name: x.label }));
+  return gap.candidates ?? [];
+}
 /** The answered gap as the `handoffs` entry of the next preview: data from `from` (a segment) into the gap's segment, or out of NiFi (`system`). Null while something is missing. */
 export function handoffOf(p: Preview, gap: PreviewGap, a: GapAnswer): HandoffInput | null {
   const mine = p.segments.find((s) => s.id === gap.segment);

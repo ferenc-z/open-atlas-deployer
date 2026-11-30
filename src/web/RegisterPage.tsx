@@ -20,7 +20,7 @@ import { biz } from "./biz-data.ts";
 import { ApiError } from "./api.ts";
 import { AssistantFrame, pageContext, type HostActions } from "./Assistant.tsx";
 import { AiMissing } from "./Setup.tsx";
-import { aiPath, analyzeSentence, canRegister, chainOf, claimsSettled, edgeText, groupProblems, handoffOf, isIncoming, parseLinks, previewStale, refusalOf, type GapAnswer } from "./biz-view.ts";
+import { aiPath, analyzeSentence, canRegister, chainOf, claimsSettled, edgeText, gapChoices, groupProblems, handoffOf, isIncoming, parseLinks, previewStale, refusalOf, type GapAnswer } from "./biz-view.ts";
 import type { CommitResult, Preview, PreviewGap, RegAnalysis, RegDraft, RegDraftHandoff } from "./biz-types.ts";
 import { copyText } from "./clipboard.ts";
 import { businessesHref, flowHref } from "./flow-routes.ts";
@@ -398,9 +398,11 @@ export function Refusal({ r }: { r: { message: string; lines: string[]; tell: st
 function GapForm({ gap, preview, busy, onHandoff, onPlace, onAdd }: { gap: PreviewGap; preview: Preview; busy: boolean; onHandoff: (a: GapAnswer) => void; onPlace: (p: { schedule: string; worker: string; quote: string; group?: { service: string; group: string }; outside?: boolean }) => void; onAdd: () => void }) {
   const incoming = isIncoming(gap.kind);
   const sources = preview.segments.filter((s) => s.id !== gap.segment);
-  const [a, setA] = useState<GapAnswer>({ from: sources[0]?.id ?? "", component: gap.candidates?.length === 1 ? gap.candidates[0]!.component : "", quote: "", system: "", dir: "in" });
+  const [a, setA] = useState<GapAnswer>({ from: sources[0]?.id ?? "", component: !incoming && gap.candidates?.length === 1 ? gap.candidates[0]!.component : "", quote: "", system: "", dir: "in" });
+  const choices = gapChoices(preview, gap, a);
   const [where, setWhere] = useState("");
-  const set = (patch: Partial<GapAnswer>) => setA({ ...a, ...patch });
+  // A different group or direction offers other processors: the chosen one no longer applies.
+  const set = (patch: Partial<GapAnswer>) => setA({ ...a, ...patch, ...(incoming && (patch.from !== undefined || patch.dir !== undefined) ? { component: "" } : {}) });
   const id = `gap-${gap.id}`;
   const mine = preview.segments.find((s) => s.id === gap.segment);
   const head = <><b>{mine ? `${mine.service} · ${mine.group.name}` : "A group"}</b><span>{gap.text}</span></>;
@@ -453,8 +455,8 @@ function GapForm({ gap, preview, busy, onHandoff, onPlace, onAdd }: { gap: Previ
       )}
       <div className="fl-row">
         <label htmlFor={`${id}-comp`}>{incoming && a.dir !== "out" ? "Sent by" : "Leaves from"}</label>
-        {gap.candidates && gap.candidates.length > 0
-          ? <select id={`${id}-comp`} className="fl-input" value={a.component} onChange={(e) => set({ component: e.target.value })}><option value="">Choose a processor</option>{gap.candidates.map((c) => <option key={c.component} value={c.component}>{c.name}</option>)}</select>
+        {choices.length > 0
+          ? <select id={`${id}-comp`} className="fl-input" value={a.component} onChange={(e) => set({ component: e.target.value })}><option value="">Choose a processor</option>{choices.map((c) => <option key={c.component} value={c.component}>{c.name}</option>)}</select>
           : <input id={`${id}-comp`} className="fl-input" value={a.component} placeholder="Processor name or id" onChange={(e) => set({ component: e.target.value })} />}
       </div>
       {!incoming && (

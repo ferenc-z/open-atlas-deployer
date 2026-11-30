@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { makeBizClient } from "../src/web/biz-client.ts";
 import type { BusinessRow, Preview, RegAnalysis, RegClaim } from "../src/web/biz-types.ts";
 import type { RegDraft } from "../src/web/biz-types.ts";
-import { aiPath, analyzeSentence, claimsSettled, draftChanges, isIncoming, moduleRow, previewStale, refusalOf, businessFilter, canRegister, chainOf, countByLight, edgeText, groupProblems, groupsLine, handoffOf, parseLinks, sortBusinesses, summaryOf } from "../src/web/biz-view.ts";
+import { aiPath, analyzeSentence, claimsSettled, draftChanges, isIncoming, moduleRow, previewStale, refusalOf, businessFilter, canRegister, chainOf, countByLight, edgeText, gapChoices, groupProblems, groupsLine, handoffOf, parseLinks, sortBusinesses, summaryOf } from "../src/web/biz-view.ts";
 
 test("client: the pages' calls go to the registration routes, a write carries a request id", async () => {
   const seen: { method: string; path: string; body: unknown }[] = [];
@@ -94,6 +94,15 @@ test("register: the chain follows the layers, the summary counts what is open, a
   assert.deepEqual(handoffOf(preview, gap, { from: "s2", component: "p1", quote: " 写到共享目录 ", system: "" }), { from: { service: "c250", group: "2", component: "p1" }, to: { service: "n192", group: "3" }, quote: "写到共享目录" });
   const exit = { ...gap, kind: "exit-unregistered" as const, segment: "s2" };
   assert.deepEqual(handoffOf(preview, exit, { from: "", component: "p9", quote: "q", system: "客户 SFTP" }), { from: { service: "c250", group: "2", component: "p9" }, to: { system: "客户 SFTP" }, quote: "q" });
+});
+
+test("register: data coming in is sent by the source group's exits, data going out leaves from this part's own", () => {
+  const p = { ...preview, exits: [{ segment: "s2", label: "Update status (ERP)", component: "e2" }, { segment: "s3", label: "Send (S2S)", component: "e3" }] };
+  const gap = { id: "g", kind: "disconnected" as const, segment: "s3", text: "", candidates: [{ component: "e3", name: "Send (S2S)" }] };
+  assert.deepEqual(gapChoices(p, gap, { from: "s2", dir: "in" }), [{ component: "e2", name: "Update status (ERP)" }]);
+  assert.deepEqual(gapChoices(p, gap, { from: "s1", dir: "in" }), [], "a source with no exit: the person types the processor");
+  assert.deepEqual(gapChoices(p, gap, { from: "s2", dir: "out" }), [{ component: "e3", name: "Send (S2S)" }]);
+  assert.deepEqual(gapChoices(p, { ...gap, kind: "exit-unregistered" as const }, { from: "s2" }), [{ component: "e3", name: "Send (S2S)" }]);
 });
 
 test("register: a group that cannot be used is named, and blocks Register", () => {
