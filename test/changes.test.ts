@@ -55,6 +55,8 @@ function world(t: { store: Store; handoff: Handoff; now: { t: number } }) {
     failing: new Map<string, Answer & { didIt?: boolean }>(),
     offline: false,
     control: { operatorCert: true, killMode: "process" as string | null, runuser: true },
+    /** collector.certificates in the heartbeat (per service); undefined: an executor that does not report it. */
+    certificates: undefined as undefined | Record<string, { ready: boolean }>,
     kinds: ["svc-read", "svc-read@2", "svc-state", "svc-state@1", "svc-write", "svc-write@1", "svc-control", "svc-control@1"],
     onJob: null as null | ((action: string, member: string) => void),
     pidNext: 1000,
@@ -78,7 +80,7 @@ function world(t: { store: Store; handoff: Handoff; now: { t: number } }) {
     /** One poll of the executor: a heartbeat, then every job that is there. */
     async run() {
       if (w.offline) return;
-      t.handoff.heartbeat("local", { version: "0.9.0", protocols: [2], at: "", project: "", registries: [], databaseBackup: {}, busy: null, kinds: w.kinds, user: "nifi", isRoot: false, control: w.control } as never, "service");
+      t.handoff.heartbeat("local", { version: "0.9.0", protocols: [2], at: "", project: "", registries: [], databaseBackup: {}, busy: null, kinds: w.kinds, user: "nifi", isRoot: false, control: w.control, ...(w.certificates ? { collector: { certificates: w.certificates } } : {}) } as never, "service");
       for (let job = await t.handoff.next("local", 0, undefined, "service"); job; job = await t.handoff.next("local", 0, undefined, "service")) w.handle(job);
       // Nodes that have been started come up by themselves.
       for (const n of w.nodes.values()) {
@@ -800,7 +802,15 @@ test("what stops a plan early: the executor's state, the service user, a file on
   t.w.control = { operatorCert: false, killMode: "control-group", runuser: true };
   const blocked = await codes(t, "flow", { kind: "apply" });
   assert.ok(blocked.includes("change/kill-mode") && blocked.includes("change/no-operator-cert"), String(blocked));
+  // 2026-12-02: with per-service certificates, only this service's counts: another one without a certificate does not
+  // stop it (operatorCert is false then), and this one without stops it whatever operatorCert says.
+  t.w.control = { operatorCert: false, killMode: "process", runuser: true };
+  t.w.certificates = { flow: { ready: true }, other: { ready: false } };
+  assert.ok(!(await codes(t, "flow", { kind: "apply" })).includes("change/no-operator-cert"));
   t.w.control = { operatorCert: true, killMode: "process", runuser: true };
+  t.w.certificates = { flow: { ready: false } };
+  assert.ok((await codes(t, "flow", { kind: "apply" })).includes("change/no-operator-cert"));
+  t.w.certificates = undefined;
   t.w.kinds = ["svc-read", "svc-state", "svc-state@1", "svc-control", "svc-control@1"];
   assert.ok((await codes(t, "flow", { kind: "apply" })).includes("change/executor-old"), "no svc-write");
   assert.deepEqual(await codes(t, "flow", { kind: "rolling-restart" }), [], "a restart does not need it");

@@ -1474,8 +1474,15 @@ export function createApp({ config, store, sessions, observer, deployments, vers
       library = { cert: source.cert, name: e?.name ?? source.cert, ownService: e?.ownService ?? null, version: source.version, subject: v?.subject ?? null, notAfter: v?.notAfter ?? null, others: (v?.usedBy ?? []).filter((s) => s !== id), newer };
     }
     const drafts = store.serviceConfigDrafts(id, "open").filter((d) => d.note?.startsWith("Certificate ")).map((d) => ({ id: d.id, note: d.note }));
+    // 2026-12-02: what each member's host has, apart from what is kept (the binding follows what is kept, so after an
+    // apply that did not finish it names a version the hosts do not have yet).
+    const hosts = store.serviceMemberFiles(id).filter((f) => f.file === "keystore").map((f) => {
+      const found = f.actualSha256 && certSources ? certSources.versionWithKeystore(f.actualSha256, source && "cert" in source ? source.cert : undefined) : undefined;
+      const entry = found && entries.find((x) => x.id === found.cert);
+      return { member: f.member, state: !f.actualSha256 ? "unread" as const : f.actualSha256 === f.expectedSha256 ? "same" as const : "differs" as const, version: found ? { cert: found.cert, name: entry?.name ?? found.cert, version: found.version } : null };
+    });
     return c.json({
-      service: id, storesKept, keyConfigured: !!takeover?.box, canManage: isAdmin && !!takeover?.box,
+      service: id, storesKept, keyConfigured: !!takeover?.box, canManage: isAdmin && !!takeover?.box, hosts,
       source: library ? { library } : source && "own" in source ? { own: { sameOnEveryNode: source.own !== null } } : null,
       drafts,
       versions: isAdmin ? entries.flatMap((e) => e.versions.map((v) => ({ cert: e.id, name: e.name, version: v.version, subject: v.subject, notAfter: v.notAfter }))) : [],
@@ -1494,6 +1501,10 @@ export function createApp({ config, store, sessions, observer, deployments, vers
       const read = await ensureStores(s.id, s.service, p);
       const drifted = store.serviceMemberFiles(s.id).filter((f) => f.file === "keystore" && f.actualSha256 && f.actualSha256 !== f.expectedSha256).map((f) => f.member);
       if (drifted.length) return reject(c, 409, "cert/drift", `The keystore on ${drifted.join(", ")} is not what is kept: adopt or overwrite it first.`);
+      // 2026-12-02: binding says what the hosts have, so every host's keystore must have been read: a keystore not read
+      // yet used to pass, and a saved version the hosts did not get (an apply that did not finish) was bound.
+      const unread = store.serviceMemberFiles(s.id).filter((f) => f.file === "keystore" && !f.actualSha256).map((f) => f.member);
+      if (unread.length) return reject(c, 409, "cert/unread", `The keystore on ${unread.join(", ")} has not been read from the host yet (the service executor reports it): nothing was bound. Try again in a minute.`);
       if (body.cert === undefined) return c.json({ read, source: s.sources.sync(s.id, actorOf(p)) });
       const cert = body.cert as string, version = body.version as number;
       const entry = store.nifiCert(cert);
@@ -1528,12 +1539,13 @@ export function createApp({ config, store, sessions, observer, deployments, vers
         target = into ? { cert: into, version: store.addNifiCertVersion(into, sealed, actorOf(p)) } : store.addNifiCert(name || s.id, name ? null : s.id, sealed, actorOf(p));
       }
       const kept = s.sources.keptKeystores(s.id);
+      const entryName = store.nifiCerts().find((e) => e.id === target.cert)?.name ?? target.cert;
       if (kept.size && [...kept.values()].every((x) => x === sha)) {
         store.setServiceCertSource(s.id, target, actorOf(p));
-        return c.json({ ...target, saved, bound: true });
+        return c.json({ ...target, name: entryName, saved, bound: true });
       }
-      try { return c.json({ ...target, saved, draft: certDraft(s.id, target.cert, target.version, p).id }, 201); } catch (error) {
-        if (error instanceof CertDraftError || error instanceof ConfigDocError) return c.json({ ...target, saved, skipped: { code: error.code, message: error.message } });
+      try { return c.json({ ...target, name: entryName, saved, draft: certDraft(s.id, target.cert, target.version, p).id }, 201); } catch (error) {
+        if (error instanceof CertDraftError || error instanceof ConfigDocError) return c.json({ ...target, name: entryName, saved, skipped: { code: error.code, message: error.message } });
         throw error;
       }
     } catch (error) { return certFailed(c, error); }

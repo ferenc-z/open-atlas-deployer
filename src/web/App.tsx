@@ -43,8 +43,8 @@ const TYPE_LABEL: Record<string, string> = {
 
 const when = (iso: string) => new Date(iso).toLocaleString("en-US", { hour12: false });
 
-function Badge({ verdict }: { verdict: string }) {
-  const v = VERDICT[verdict] ?? { label: verdict, tone: "muted" };
+function Badge({ verdict, once }: { verdict: string; once?: boolean }) {
+  const v = once && verdict === "ok" ? { label: "Completed", tone: "ok" } : once && verdict === "starting" ? { label: "Running", tone: "info" } : VERDICT[verdict] ?? { label: verdict, tone: "muted" };
   return <span className={`badge ${v.tone}`}>{v.label}</span>;
 }
 
@@ -343,7 +343,7 @@ function AppRows({ app, open, toggle, action, peer, host, url }: { app: StatusVi
                   <td>{c.container ? <span title={c.container.image}>{c.container.status}</span> : c.type === "compose-service" ? <span className="muted">—</span> : <span className="muted">Shown from phase 5</span>}</td>
                   <td className="mono">{c.container?.version ?? "—"}</td>
                   <td className="mono">{c.observed?.kind === "build" ? <span title={c.observed.commit}>{c.observed.version}</span> : c.observed?.kind === "no-build-info" ? <span className="muted">No BUILD.json</span> : c.observed?.kind === "unreachable" ? <span className="muted">Unreachable</span> : "—"}</td>
-                  <td><Badge verdict={c.verdict} /></td>
+                  <td><Badge verdict={c.verdict} once={c.once} /></td>
                 </tr>
               ))}
             </tbody>

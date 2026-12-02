@@ -3,6 +3,24 @@
 A tag `v<version>` publishes the image and the GitHub release (`.github/workflows/release.yml`); the release notes are
 the section of this file under `## <version>`. A version with a `-` (such as `0.1.0-rc.1`) is a pre-release.
 
+## Unreleased
+
+- A service's Certificates page rolls a certificate out in one step: "Roll out vN" opens one dialog (files, keys,
+  restart, checks), and "Start rollout" makes or reuses the certificate draft, saves it, plans the apply and starts it
+  (a plan that stops the whole cluster opens to be confirmed instead). When the hosts' files differ from what is kept the
+  dialog says so and can start from what the hosts have (adopted as a new revision first). Another library version, an
+  upload and "Find the version in use" are under "More ways"; errors show in red. A second draft for the same version is
+  no longer made.
+- Certificates: "Find the version in use" no longer binds the kept version when a host's keystore has not been read
+  (it said a version was in use that an unfinished apply never put on the hosts); the page shows what each host has and
+  "Saved: X vN, but not on the hosts yet" with "Roll out vN"; it refreshes when a change starts or ends.
+- A cluster's rolling change needs only its own NiFi certificate on the service executor (`collector.certificates`),
+  no longer every watched service's: one standalone not bound to a library certificate stopped every cluster's changes.
+- Ask AI opens a new chat each time (Workbench key `env:<environment>.ask-<time>`) instead of the environment's one chat;
+  collapsing the drawer keeps it, the earlier chats stay in Workbench's history.
+- Status of a run-once service (D54): "Completed" when its container exited 0, "Running" while it runs, Down on another
+  exit code; it is not asked for its version (it showed Down and Unreachable after a good deploy, and the app Down).
+
 ## 0.3.0-rc.25
 
 - D54, run-once services: a `compose-service` may say `"run": "once"` (migrations, init): the fragment gives it

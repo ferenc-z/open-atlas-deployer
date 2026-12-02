@@ -46,7 +46,9 @@ export interface Heartbeat {
   /** Job kinds this executor performs. */
   kinds?: string[];
   /** §15.3: a service executor's collector (sampling period in seconds, members watched, samples waiting to be sent). */
-  collector?: { seconds?: number; watching?: number; backlog?: number; certificate?: unknown };
+  collector?: { seconds?: number; watching?: number; backlog?: number; certificate?: unknown;
+    /** Per watched service: whether the executor holds its NiFi certificate (ready), the library version, why not. */
+    certificates?: Record<string, { cert?: string | null; version?: number | null; ready?: boolean; error?: string }> };
   /** The deploy root on its host. */
   root?: string;
   /** §8.6: what kind of source the host upgrades its executor from (EXECUTOR_UPGRADE_FROM); null: not set. */

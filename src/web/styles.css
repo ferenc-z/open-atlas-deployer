@@ -484,4 +484,17 @@ pre.raw { white-space: pre-wrap; word-break: break-word; max-height: 24rem; over
 .cert-ok { color: var(--ok); } .cert-bad { color: var(--bad); } .cert-notice { color: var(--warn); }
 .cert-saved { display: flex; flex-direction: column; gap: 6px; padding: 12px 16px; border-radius: 10px; background: var(--ok-bg); }
 .cert-saved strong { color: var(--ok); }
+/* 2026-12-02: one-step certificate rollout (CertRollout.tsx). */
+.cert-offer { flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: center; }
+.cert-offer > div { display: flex; flex-direction: column; gap: 4px; }
+.cert-more { display: flex; width: 100%; align-items: center; gap: 8px; background: none; border: none; padding: 8px 0; text-align: left; cursor: pointer; }
+.cert-more > span[aria-hidden] { margin-left: auto; font-size: 18px; }
+.cert-ways { display: flex; flex-direction: column; gap: 12px; }
+.cert-behind { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+dialog.confirm.cert-rollout { width: min(640px, calc(100% - 32px)); }
+.cert-rollout h3 { margin: 0 0 8px; }
+.cert-rollout-drift { display: flex; flex-direction: column; gap: 8px; }
+.cert-rollout-facts { display: grid; grid-template-columns: minmax(0, 130px) minmax(0, 1fr); gap: 8px 14px; margin: 12px 0 16px; }
+.cert-rollout-facts dt { color: var(--muted); }
+.cert-rollout-facts dd { margin: 0; }
 .cert-versions { display: flex; flex-direction: column; gap: 6px; }

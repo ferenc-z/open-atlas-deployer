@@ -62,6 +62,30 @@ test("judges each component against the desired version", async () => {
   assert.equal(second.apps[0]!.verdict, "down");
 });
 
+test("D54: a run-once service that exited 0 is done, is not asked for its version, and fails on another code", async () => {
+  const asked: string[] = [];
+  const observer = new Observer({}, (async (input: URL | string) => { asked.push(String(input)); throw new TypeError("no"); }) as typeof fetch);
+  const loom: Manifest = {
+    v: 1, app: "shop", appliesFrom: "1.0.0",
+    components: [
+      { id: "migrate", type: "compose-service", service: "shop-migrate", run: "once", source: { kind: "company-registry", registry: "ghcr", image: "shop" }, ports: [{ container: 8080 }] },
+      { id: "web", type: "compose-service", service: "shop", source: { kind: "company-registry", registry: "ghcr", image: "shop" } },
+    ],
+  };
+  const v = { "org.open-atlas.version": "1.2.0" };
+  const at = (migrate: string, state = "exited") => ({ at: "2026-12-02T00:00:00Z", stale: false, containers: parseDockerPs([
+    line("shop-migrate", state, migrate, { ...v, "org.open-atlas.run": "once" }), line("shop", "running", "Up 1 minute (healthy)", v)].join("\n")) });
+  const judge = async (h: HostState) => (await environmentStatus(env, [{ id: "shop", name: "Shop", manifests: [loom] }], h, observer)).apps[0]!;
+
+  const done = await judge(at("Exited (0) About a minute ago"));
+  assert.deepEqual(done.components.map((c) => [c.id, c.verdict, c.once ?? false]), [["migrate", "ok", true], ["web", "ok", false]]);
+  assert.equal(done.verdict, "ok");
+  assert.equal(done.components[0]!.observed, undefined);
+  assert.ok(!asked.some((u) => u.includes("shop-migrate")), "not asked for BUILD.json");
+  assert.equal((await judge(at("Exited (3) About a minute ago"))).verdict, "down");
+  assert.equal((await judge(at("Up 5 seconds", "running"))).components[0]!.verdict, "starting");
+});
+
 test("without host state, a self-reported version still shows drift", async () => {
   const observer = new Observer({}, (async () => Response.json({ version: "1.0.0" })) as typeof fetch);
   const status = await environmentStatus(env, [{ id: "shop", name: "Shop", manifests: [shop] }], undefined, observer);

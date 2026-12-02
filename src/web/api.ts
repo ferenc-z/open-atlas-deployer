@@ -377,6 +377,8 @@ export type CertDraftsResult = { drafts: { service: string; draft: string }[]; s
 export const certDrafts = (cert: string, version: number, services: string[]) => call<CertDraftsResult>("POST", `nifi-certs/${encodeURIComponent(cert)}/versions/${version}/drafts`, { services });
 export type ServiceCertState = {
   service: string; storesKept: boolean; keyConfigured: boolean; canManage: boolean;
+  /** What each member's host has (keystore), apart from what is kept. */
+  hosts: { member: string; state: "same" | "differs" | "unread"; version: { cert: string; name: string; version: number } | null }[];
   source: { library: { cert: string; name: string; ownService: string | null; version: number; subject: string | null; notAfter: string | null; others: string[];
     newer: { version: number; subject: string; notAfter: string; ok: boolean; items: CertCheckItem[] } | null } } | { own: { sameOnEveryNode: boolean } } | null;
   drafts: { id: string; note: string | null }[];
@@ -385,5 +387,5 @@ export type ServiceCertState = {
 export const serviceCertificate = (id: string) => call<ServiceCertState>("GET", `services/${encodeURIComponent(id)}/certificate`);
 export const bindServiceCertificate = (id: string, target: { cert: string; version: number } | Record<string, never> = {}) =>
   call<{ read: boolean; source: { cert: string; version: number } | { own: string | null } | null }>("POST", `services/${encodeURIComponent(id)}/certificate/bind`, target);
-export type ServiceCertUpload = { cert: string; version: number; saved: boolean; bound?: true; draft?: string; skipped?: { code: string; message: string } };
+export type ServiceCertUpload = { cert: string; name?: string; version: number; saved: boolean; bound?: true; draft?: string; skipped?: { code: string; message: string } };
 export const uploadServiceCertificate = (id: string, files: File[]) => uploadCall<ServiceCertUpload>(`services/${encodeURIComponent(id)}/certificate`, {}, files);

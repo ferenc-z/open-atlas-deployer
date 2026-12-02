@@ -198,6 +198,14 @@ const TLS_PROPS = ["keystore=./conf/keystore.jks", "keystoreType=JKS", "keystore
 const OLD_KS = Buffer.from("old keystore bytes"), OLD_TS = Buffer.from("old truststore bytes");
 /** "fits" (2 nodes, covered by the toolkit certificate) and "same" (already on the toolkit keystore) keep their stores;
  *  "strays" is not covered; "bare" has no stores kept (taken over before they were read). */
+/** The service executor's report that each host has what is kept (the bind needs every keystore read). */
+function hostsHaveWhatIsKept(store: Store, services: string[], at = new Date().toISOString()) {
+  for (const id of services) {
+    const rows = store.serviceMemberFiles(id);
+    for (const member of new Set(rows.map((r) => r.member))) store.setServiceMemberActuals(id, member, new Map(rows.filter((r) => r.member === member).map((r) => [r.file, r.expectedSha256])), at);
+  }
+}
+
 function storeServices(store: Store) {
   const files = (dir: string, ks: Buffer, ts: Buffer, stores = true) => [
     sealFile({ name: "nifi.properties", path: `${dir}/conf/nifi.properties`, modifiedAt: "2026-11-01T00:00:00Z" }, Buffer.from(TLS_PROPS), box),
@@ -255,6 +263,12 @@ test("binding the certificate in use compares the keystore's sha256 and changes 
   const t = setup();
   storeServices(t.store);
   const { cert } = await (await t.call("POST", "/api/nifi-certs", ADMIN, upload({ name: "corp-nifi" }))).json() as { cert: string };
+  // 2026-12-02: a keystore not read from its host yet binds nothing (it used to bind what is kept).
+  const unread = await t.call("POST", "/api/services/fits/certificate/bind", ADMIN, JSON.stringify({}));
+  assert.equal(unread.status, 409);
+  assert.equal(((await unread.json()) as { error: string }).error, "cert/unread");
+  assert.equal(t.store.serviceCertBindings().length, 0);
+  hostsHaveWhatIsKept(t.store, ["fits", "same"]);
   // A service on other keystores: not bound to this version.
   const refused = await t.call("POST", "/api/services/fits/certificate/bind", ADMIN, JSON.stringify({ cert, version: 1 }));
   assert.equal(refused.status, 409);
@@ -273,6 +287,13 @@ test("binding the certificate in use compares the keystore's sha256 and changes 
   const view = await (await t.call("GET", "/api/services/same/certificate", { as: "viewer" })).json() as { source: { library: { name: string; version: number } }; storesKept: boolean; canManage: boolean; versions: unknown[] };
   assert.equal(view.source.library.name, "corp-nifi");
   assert.equal(view.source.library.version, 1);
+  // What the host has is shown apart from what is kept: the same here; another keystore after an apply that did not finish.
+  const hostsOf = async () => ((await (await t.call("GET", "/api/services/same/certificate", ADMIN)).json()) as { hosts: { state: string; version: { name: string; version: number } | null }[] }).hosts;
+  assert.deepEqual((await hostsOf()).map((h) => [h.state, h.version?.name, h.version?.version]), [["same", "corp-nifi", 1]]);
+  const sameMember = t.store.serviceMemberFiles("same")[0]!.member;
+  t.store.setServiceMemberActuals("same", sameMember, new Map([["keystore", sha(OLD_KS)]]), "2999-01-01T00:00:00Z");
+  assert.deepEqual((await hostsOf()).map((h) => [h.state, h.version]), [["differs", null]]);
+  hostsHaveWhatIsKept(t.store, ["same"], "2999-01-02T00:00:00Z");
   assert.equal(view.storesKept, true);
   assert.equal(view.canManage, false);
   assert.deepEqual(view.versions, []);

@@ -101,7 +101,7 @@ export function pageContext(environment: string | undefined, page: string, extra
 }
 
 /** Workbench's embedded chat (one iframe) with the page context sent to it and the page's host operations answered. The Ask AI
- *  drawer and the Register page are both this: the drawer the environment's one chat, the Register page one chat per draft (`conversation`). `onState`
+ *  drawer and the Register page are both this: the drawer a new chat each time it opens, the Register page one chat per draft (`conversation`). `onState`
  *  says whether the chat has said "ready" (loading), or has not after 10 seconds (slow: unreachable, or a certificate this
  *  browser does not trust), so a page can fall back to something that works without it. */
 export function AssistantFrame({ workbenchUrl, environment, context, actions, onState, conversation, ask, askSeq }: { workbenchUrl: string; environment?: string; context: Record<string, string>; actions: HostActions; onState?: (state: "loading" | "ready" | "slow") => void; conversation?: string; ask?: string; askSeq?: number }) {
@@ -152,6 +152,9 @@ export function AssistantFrame({ workbenchUrl, environment, context, actions, on
 }
 
 export function AssistantPanel({ workbenchUrl, environment, page, app, focus = {}, suggestions = [], actions, onClose, onSetup }: { workbenchUrl: string; environment?: string; page: string; app?: string; focus?: Record<string, string>; suggestions?: string[]; actions: HostActions; onClose: () => void; onSetup?: () => void }) {
+  // 2026-12-02 (owner): each opening of Ask AI is a new chat, so an old topic or a failed session does not carry over;
+  // the earlier ones stay in Workbench's history. Collapsing keeps it: the panel stays mounted until it is closed.
+  const [conversation] = useState(() => `ask-${Date.now().toString(36)}`);
   const context = pageContext(environment, page, { ...(app ? { app } : {}), ...focus });
 
   // D34: a column beside the page, not over it. Its width can be dragged and is remembered; it can fold into a strip
@@ -195,7 +198,7 @@ export function AssistantPanel({ workbenchUrl, environment, page, app, focus = {
         )}
         {mode !== "collapsed" && <AiMissing use="assistant" what="The Deploy Assistant" {...(onSetup ? { onSetup } : {})} />}
         {mode !== "collapsed" && suggestions.length > 0 && <TryAsking items={suggestions} />}
-        <AssistantFrame workbenchUrl={workbenchUrl} {...(environment ? { environment } : {})} context={context} actions={actions} />
+        <AssistantFrame workbenchUrl={workbenchUrl} {...(environment ? { environment } : {})} context={context} actions={actions} conversation={conversation} />
       </aside>
     </>
   );

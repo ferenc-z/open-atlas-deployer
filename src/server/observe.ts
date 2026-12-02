@@ -82,7 +82,7 @@ export class Observer {
   forget(service: string) { this.cache.delete(service); }
 
   async observe(c: Component): Promise<Observation | undefined> {
-    if (c.type !== "compose-service" || c.source?.kind !== "company-registry") return undefined;
+    if (c.type !== "compose-service" || c.source?.kind !== "company-registry" || c.run === "once") return undefined;
     const hit = this.cache.get(c.service!);
     if (hit && this.now() - hit.at < this.ttlMs) return hit.value;
     const bases = this.urls[c.service!] ? [this.urls[c.service!]!] : (c.ports ?? []).map((p) => `http://${c.service}:${p.container}`);
@@ -117,6 +117,8 @@ export interface ComponentStatus {
   type: string;
   service?: string;
   verdict: Verdict;
+  /** D54: runs to completion on every deploy; ok means it exited 0. */
+  once?: true;
   container?: Pick<Container, "name" | "image" | "state" | "health" | "status" | "host"> & { version?: string };
   observed?: Observation;
 }
@@ -143,10 +145,17 @@ export interface EnvironmentStatus {
 const RANK: Verdict[] = ["not-a-service", "ok", "unknown", "starting", "drift", "missing", "down"];
 const worst = (vs: Verdict[]) => vs.reduce<Verdict>((a, b) => (RANK.indexOf(b) > RANK.indexOf(a) ? b : a), "not-a-service");
 
-function verdictFor(desired: string | undefined, container: Container | undefined, host: HostState | undefined, observed: Observation | undefined): Verdict {
+/** docker ps Status of a stopped container: "Exited (0) 2 minutes ago". */
+const exitCode = (status: string) => /^Exited \((-?\d+)\)/.exec(status)?.[1];
+
+function verdictFor(desired: string | undefined, container: Container | undefined, host: HostState | undefined, observed: Observation | undefined, once = false): Verdict {
   if (!host) return observed?.kind === "build" && desired && observed.version !== desired ? "drift" : "unknown";
   if (!container) return "missing";
-  if (container.state !== "running" || container.health === "unhealthy") return "down";
+  if (once) {
+    // D54: done when it exited 0; still running is starting; any other exit is down.
+    if (container.state === "running" || container.state === "created") return "starting";
+    if (container.state !== "exited" || exitCode(container.status) !== "0") return "down";
+  } else if (container.state !== "running" || container.health === "unhealthy") return "down";
   if (container.health === "starting") return "starting";
   const versions = [container.labels["org.open-atlas.version"], observed?.kind === "build" ? observed.version : undefined].filter(Boolean);
   if (desired && versions.some((v) => v !== desired)) return "drift";
@@ -171,9 +180,11 @@ export async function environmentStatus(
       named.add(c.service!);
       const container = byService.get(c.service!);
       const observed = await observer.observe(c);
+      const once = c.run === "once" || container?.labels["org.open-atlas.run"] === "once";
       return {
         id: c.id, type: c.type, service: c.service,
-        verdict: verdictFor(desired, container, host, observed),
+        verdict: verdictFor(desired, container, host, observed, once),
+        ...(once ? { once: true as const } : {}),
         ...(container ? { container: { name: container.name, image: container.image, state: container.state, ...(container.health ? { health: container.health } : {}), status: container.status, ...(container.host ? { host: container.host } : {}), ...(container.labels["org.open-atlas.version"] ? { version: container.labels["org.open-atlas.version"] } : {}) } } : {}),
         ...(observed ? { observed } : {}),
       };
