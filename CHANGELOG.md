@@ -3,7 +3,7 @@
 A tag `v<version>` publishes the image and the GitHub release (`.github/workflows/release.yml`); the release notes are
 the section of this file under `## <version>`. A version with a `-` (such as `0.1.0-rc.1`) is a pre-release.
 
-## Unreleased
+## 0.3.0-rc.27
 
 - e2e_trace: a large saved-query result that Studio/Semalith keeps behind a `result_handle` (no rows inline) is now read
   with `analyze_result`, 200 rows a page. It used to read as no rows: the import said "no steps in schedule_detail" for
