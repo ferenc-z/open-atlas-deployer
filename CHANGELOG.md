@@ -3,7 +3,7 @@
 A tag `v<version>` publishes the image and the GitHub release (`.github/workflows/release.yml`); the release notes are
 the section of this file under `## <version>`. A version with a `-` (such as `0.1.0-rc.1`) is a pre-release.
 
-## Unreleased
+## 0.3.0-rc.26
 
 - A service's Certificates page rolls a certificate out in one step: "Roll out vN" opens one dialog (files, keys,
   restart, checks), and "Start rollout" makes or reuses the certificate draft, saves it, plans the apply and starts it
