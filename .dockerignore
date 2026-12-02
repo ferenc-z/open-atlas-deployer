@@ -4,6 +4,7 @@ dist
 data
 test
 docs
+!docs/guide
 examples
 executor
 **/__pycache__
