@@ -210,6 +210,37 @@ class RequestTest(unittest.TestCase):
         status = self.submit({**base, "id": "deploy-job-0003", "services": ["Bad Name"]})
         self.assertIn("malformed", status["message"])
 
+    def test_services_sharing_one_image_pull_it_once_and_all_get_the_digest(self):
+        """Loom: migrate, plane and runtime run one image; pinning it for the first must not refuse the others."""
+        def sh(args, **kw):
+            self.ran.append(args)
+            out = '["ghcr.io/acme/open-atlas-shop@sha256:abc"]' if args[:3] == ["docker", "image", "inspect"] else ""
+            return type("P", (), {"returncode": 0, "stdout": out, "stderr": ""})()
+        self.ex.sh = sh
+        ref = "ghcr.io/acme/open-atlas-shop:1.2.0"
+        names = ["shop-migrate", "shop-plane", "shop-runtime"]
+        fragment = "services:\n" + "".join(f'  {n}:\n    image: "{ref}"\n' for n in names)
+        status = self.submit({"protocol": 2, "kind": "deploy", "id": "deploy-job-0100", "app": "shop", "version": "1.2.0",
+                              "services": names, "fragment": fragment, "images": [{"service": n, "ref": ref} for n in names],
+                              "root": 'name: "open-atlas"\ninclude:\n  - path: "shop/compose.yaml"\n'})
+        self.assertNotIn("has no image", status.get("message") or "")
+        self.assertEqual(status["result"]["digests"], {n: "sha256:abc" for n in names})
+        self.assertEqual(sum(1 for a in self.ran if a[:2] == ["docker", "pull"]), 1)
+        self.assertEqual((self.root / "shop" / ".compose.next.yaml").read_text().count(f'image: "{ref}@sha256:abc"'), 3)
+
+    def test_one_image_pinned_to_two_digests_is_refused(self):
+        def sh(args, **kw):
+            self.ran.append(args)
+            return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        self.ex.sh = sh
+        ref = "ghcr.io/acme/open-atlas-shop:1.2.0"
+        status = self.submit({"protocol": 2, "kind": "deploy", "id": "deploy-job-0101", "app": "shop", "version": "1.2.0",
+                              "services": ["a", "b"], "fragment": f'services:\n  a:\n    image: "{ref}"\n  b:\n    image: "{ref}"\n',
+                              "images": [{"service": "a", "ref": ref, "pin": "sha256:" + "1" * 64}, {"service": "b", "ref": ref, "pin": "sha256:" + "2" * 64}],
+                              "root": 'name: "open-atlas"\ninclude:\n  - path: "shop/compose.yaml"\n'})
+        self.assertEqual(status["state"], "refused")
+        self.assertIn("pinned to both", status["message"])
+
     def env_request(self, job_id, content, **over):
         import hashlib
         req = {"protocol": 2, "kind": "env", "id": job_id, "app": "shop", "revision": 3, "file": "shop.env",

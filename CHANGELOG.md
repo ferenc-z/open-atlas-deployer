@@ -7,6 +7,9 @@ the section of this file under `## <version>`. A version with a `-` (such as `0.
 
 - The `guide` verb (read-only, personal keys and the Deploy Assistant, not the check-up): what the Deployer can do, where a
   feature is, who may use it; the text is `docs/guide/<id>.md`, which the image carries (`DEPLOYER_GUIDE_DIR` to move it).
+- Deploy executor 0.9.13: services of one app that run the same image (Loom's migrate, plane and runtime) deploy; the
+  image is pulled and pinned once. Before, pinning it for the first service rewrote every line naming it and the next
+  service was refused with "the fragment has no image". One image pinned to two digests is refused.
 
 ### After upgrading
 

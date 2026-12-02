@@ -70,7 +70,7 @@ from executor_core import (  # noqa: F401
     Refused, Restarting, load_env_file, now_iso, version_key, write_json)
 # <<< executor_core
 
-VERSION = "0.9.12"
+VERSION = "0.9.13"
 # Job kinds, plus what a deploy may ask for (bundle files, migrations): an older executor is not sent those.
 KINDS = ["build", "deploy", "env", "env-read", "bundle", "db-migration", "executor-upgrade", "deployer-upgrade"]
 ENV_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*\.env$")
@@ -718,25 +718,33 @@ class Executor(ProtocolExecutor):
 
         # 2. pull every image and pin it to its digest
         self.step(status, "pull")
-        digests, logged_in = {}, set()
+        digests, logged_in, pulled = {}, set(), {}
         for im in req.get("images") or []:
             ref, pin = im["ref"], im.get("pin")
             if not image_allowed(ref, cfg["registries"]):
                 raise Refused(f"image {ref} is neither from a registered registry nor a pinned public image")
-            pull = pinned(ref, pin) if pin else ref
-            self.registry_login(ref, logged_in)
-            self.sh(["docker", "pull", "--quiet", pull], timeout=3600)
-            repo = repository(ref)
-            found = json.loads(self.sh(["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", pull]).stdout or "[]")
-            names = (repo, repo.replace("docker.io/library/", "").replace("docker.io/", ""))
-            digest = pin or next((d.split("@", 1)[1] for d in found if d.split("@", 1)[0] in names), None)
-            if not digest:
-                raise Failed(f"{ref} has no registry digest")
+            if ref in pulled:
+                # Several services of one app may run the same image (one ref): it is pulled and pinned once, since
+                # pinning rewrites every line naming it.
+                digest = pulled[ref]
+                if pin and pin != digest:
+                    raise Refused(f"image {ref} is pinned to both {digest} and {pin}")
+            else:
+                pull = pinned(ref, pin) if pin else ref
+                self.registry_login(ref, logged_in)
+                self.sh(["docker", "pull", "--quiet", pull], timeout=3600)
+                repo = repository(ref)
+                found = json.loads(self.sh(["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", pull]).stdout or "[]")
+                names = (repo, repo.replace("docker.io/library/", "").replace("docker.io/", ""))
+                digest = pin or next((d.split("@", 1)[1] for d in found if d.split("@", 1)[0] in names), None)
+                if not digest:
+                    raise Failed(f"{ref} has no registry digest")
+                line = f'image: "{ref}"'
+                if line not in fragment:
+                    raise Refused(f"the fragment has no {line}")
+                fragment = fragment.replace(line, f'image: "{pinned(ref, digest)}"')
+                pulled[ref] = digest
             digests[im["service"]] = digest
-            line = f'image: "{ref}"'
-            if line not in fragment:
-                raise Refused(f"the fragment has no {line}")
-            fragment = fragment.replace(line, f'image: "{pinned(ref, digest)}"')
             if im.get("build"):
                 b = self.image_build(pinned(ref, digest))
                 if not b or b.get("version") != version or b.get("dirty"):
