@@ -3,7 +3,7 @@
 A tag `v<version>` publishes the image and the GitHub release (`.github/workflows/release.yml`); the release notes are
 the section of this file under `## <version>`. A version with a `-` (such as `0.1.0-rc.1`) is a pre-release.
 
-## 0.3.0-rc.23
+## 0.3.0-rc.24
 
 - The `guide` verb (read-only, personal keys and the Deploy Assistant, not the check-up): what the Deployer can do, where a
   feature is, who may use it; the text is `docs/guide/<id>.md`, which the image carries (`DEPLOYER_GUIDE_DIR` to move it).
