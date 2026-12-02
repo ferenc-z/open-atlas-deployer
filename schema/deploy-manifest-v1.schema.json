@@ -140,6 +140,7 @@
         "type": { "const": "compose-service" },
         "service": { "description": "Service name in the app's compose fragment; unique across the deploy root.", "$ref": "#/$defs/id" },
         "dependsOn": { "$ref": "#/$defs/dependsOn" },
+        "run": { "description": "always: a long-running service (running, healthy if it has a health check); once: runs to completion on every deploy, exit 0 is success (migrations, init). D54.", "enum": ["always", "once"], "default": "always" },
         "source": { "$ref": "#/$defs/imageSource" },
         "ports": { "type": "array", "items": { "$ref": "#/$defs/port" } },
         "volumes": { "type": "array", "items": { "$ref": "#/$defs/volume" } },

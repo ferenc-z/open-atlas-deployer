@@ -2453,6 +2453,8 @@ test("§15.2: a job the executor does not name in its heartbeat is refused when 
   const store = new Store(":memory:");
   const handoff = new Handoff(store);
   assert.deepEqual(kindsNeeded({ kind: "svc-discover", dirs: ["/opt/nifi"] }), ["svc-discover"]);
+  assert.deepEqual(kindsNeeded({ kind: "deploy", fragment: 'services:\n  a:\n    labels:\n      org.open-atlas.run: "once"\n' }), ["deploy", "run-once"], "D54");
+  assert.deepEqual(kindsNeeded({ kind: "deploy", fragment: "services: {}" }), ["deploy"]);
   assert.deepEqual(kindsNeeded({ kind: "svc-discover", dirs: ["/opt/nifi", { install: "/a", conf: "/b" }] }), ["svc-discover", "svc-discover@2"]);
   assert.deepEqual(kindsNeeded({ kind: "svc-read", installDir: "/opt/nifi/", bootstrapFile: "/opt/nifi/conf/bootstrap.conf" }), ["svc-read"], "bootstrap.conf where an old executor reads it");
   assert.deepEqual(kindsNeeded({ kind: "svc-read", installDir: "/opt/nifi", confDir: "/etc/nifi" }), ["svc-read", "svc-read@2"]);

@@ -18,7 +18,7 @@ export { EXECUTOR_KINDS, type ExecutorKind } from "./store.ts";
 export const PROTOCOL = 2;
 /** §8.6: the executor releases this Deployer ships with, one per kind (deployer_executor.py and service_executor.py
  *  VERSION): each kind is offered an upgrade only when its own version moved. A change to executor_core.py moves both. */
-export const EXECUTOR_VERSIONS: Record<ExecutorKind, string> = { deploy: "0.9.13", service: "0.9.13" };
+export const EXECUTOR_VERSIONS: Record<ExecutorKind, string> = { deploy: "0.9.14", service: "0.9.14" };
 /** The deploy executor's release (EXECUTOR_VERSIONS.deploy). */
 export const EXECUTOR_VERSION = EXECUTOR_VERSIONS.deploy;
 
@@ -97,6 +97,8 @@ export function kindsNeeded(request: Record<string, unknown>): string[] {
     const home = String(request.installDir ?? "").replace(/\/+$/, "");
     if (request.confDir || (typeof request.bootstrapFile === "string" && request.bootstrapFile !== `${home}/conf/bootstrap.conf`)) out.push("svc-read@2");
   }
+  // D54: a fragment with a run-once service needs an executor that takes exit 0 of it as done.
+  if (kind === "deploy" && typeof request.fragment === "string" && request.fragment.includes('org.open-atlas.run: "once"')) out.push("run-once");
   // S41: the key and trust stores named among the files (svc-read@3 reads them, svc-write@2 writes them).
   const files = Array.isArray(request.files) ? (request.files as unknown[]) : [];
   const names = files.map((f) => (f && typeof f === "object" ? (f as { name?: unknown }).name : f));

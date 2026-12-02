@@ -408,7 +408,7 @@ export class Onboarding {
         break;
       case "runtime": {
         const c = this.component(a, args.component);
-        for (const k of ["service", "ports", "volumes", "health", "command", "environment", "envFile", "init", "stopGracePeriod", "dir", "savedQueries", "contract", "file", "bind", "package", "steps", "when", "target", "install", "migrations", "settings"]) if (args[k] !== undefined) c[k] = args[k];
+        for (const k of ["service", "run", "ports", "volumes", "health", "command", "environment", "envFile", "init", "stopGracePeriod", "dir", "savedQueries", "contract", "file", "bind", "package", "steps", "when", "target", "install", "migrations", "settings"]) if (args[k] !== undefined) c[k] = args[k];
         summary = `Runtime settings of component ${args.component}: ${Object.keys(args).filter((k) => !["id", "component", "reason", "task_token"].includes(k)).join(", ")}`;
         break;
       }

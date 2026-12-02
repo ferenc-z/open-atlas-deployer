@@ -310,7 +310,7 @@ class RequestTest(unittest.TestCase):
         self.ex.heartbeat()
         beat = self.api.beats[-1]
         self.assertEqual(beat["protocols"], [2])
-        self.assertEqual(beat["kinds"], ["build", "deploy", "env", "env-read", "bundle", "db-migration", "executor-upgrade", "deployer-upgrade"])
+        self.assertEqual(beat["kinds"], ["build", "deploy", "env", "env-read", "bundle", "db-migration", "run-once", "executor-upgrade", "deployer-upgrade"])
         self.assertEqual(beat["databaseBackup"], {"dossier": {"dump": True, "restore": False}})
 
 
@@ -920,16 +920,20 @@ class OldExecutorUpgradeTest(unittest.TestCase):
 
         # The first beat after the upgrade and an ordinary one say what 0.7.3 said, apart from the version and which
         # executor it is (S18; the Deployer takes a beat without it as the deploy executor's).
+        # Kinds added since 0.7.3 (D54 run-once) come on top of the old ones.
         def same(beat):
-            return {k: v for k, v in beat.items() if k not in ("version", "at", "pid", "executor")}
+            return {k: v for k, v in beat.items() if k not in ("version", "at", "pid", "executor", "kinds")}
         selfcheck_beat = next(b for b in reversed(self.api.beats) if b["version"] == "0.8.0")
-        self.assertEqual(same(selfcheck_beat), same(self.old_ex.beat_body(None, {})))
+        old_beat = self.old_ex.beat_body(None, {})
+        self.assertEqual(same(selfcheck_beat), same(old_beat))
+        self.assertEqual([k for k in selfcheck_beat["kinds"] if k not in old_beat["kinds"]], ["run-once"])
+        self.assertEqual([k for k in selfcheck_beat["kinds"] if k in old_beat["kinds"]], old_beat["kinds"])
         self.old_ex.heartbeat()
         new_ex.heartbeat(busy=None)
         old_beat, new_beat = self.api.beats[-2], self.api.beats[-1]
         self.assertEqual((old_beat["version"], new_beat["version"]), ("0.7.3", "0.8.0"))
         self.assertEqual(same(new_beat), same(old_beat))
-        self.assertEqual(new_beat["kinds"], old_beat["kinds"])
+        self.assertEqual([k for k in new_beat["kinds"] if k != "run-once"], old_beat["kinds"])
         self.assertEqual((old_beat.get("executor"), new_beat["executor"]), (None, "deploy"))
         self.assertEqual(new_beat["protocols"], [2])
         self.assertEqual(new_beat["databaseBackup"], {"shop": {"dump": True, "restore": False}})
@@ -1055,6 +1059,41 @@ class RegistryAuthTest(unittest.TestCase):
             self.ex.run_once()
         cmds = [a[:2] for a, _ in self.ran]
         self.assertLess(cmds.index(["docker", "login"]), cmds.index(["docker", "pull"]))
+
+
+class RunOnceTest(unittest.TestCase):
+    """D54: a container labelled org.open-atlas.run=once is done when it exited 0 and fails at once on another code."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ex = dx.Executor(cfg(self.tmp.name), out=open(os.devnull, "w"), api=FakeApi())
+        self.state = {}
+        self.ex.containers = lambda s: [s]
+        self.ex.sh = lambda args, **kw: type("P", (), {"returncode": 0, "stdout": self.state[args[-1]], "stderr": ""})()
+        self.slept = []
+        self.ex.sleep = lambda n: self.slept.append(n)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_one_shot_that_exited_0_beside_a_healthy_service_is_up(self):
+        self.state = {"migrate": "exited|||once|0", "runtime": "running|healthy|0||0"}
+        self.assertIsNone(self.ex.wait_healthy(["migrate", "runtime"]))
+
+    def test_a_one_shot_that_failed_fails_without_waiting(self):
+        self.state = {"migrate": "exited|||once|3", "runtime": "running|starting|0||0"}
+        self.assertEqual(self.ex.wait_healthy(["runtime", "migrate"]), "migrate: exited with code 3")
+        self.assertEqual(self.slept, [])
+
+    def test_a_one_shot_still_running_is_waited_for(self):
+        self.state = {"migrate": "running|||once|0"}
+        self.ex.cfg["health_seconds"] = 0
+        self.assertEqual(self.ex.wait_healthy(["migrate"]), "migrate: still running")
+
+    def test_an_unlabelled_service_that_exited_0_is_still_down(self):
+        self.state = {"runtime": "exited|||<no value>|0"}
+        self.ex.cfg["health_seconds"] = 0
+        self.assertEqual(self.ex.wait_healthy(["runtime"]), "runtime: exited")
 
 
 class FragmentTest(unittest.TestCase):

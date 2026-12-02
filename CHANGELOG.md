@@ -3,6 +3,21 @@
 A tag `v<version>` publishes the image and the GitHub release (`.github/workflows/release.yml`); the release notes are
 the section of this file under `## <version>`. A version with a `-` (such as `0.1.0-rc.1`) is a pre-release.
 
+## Unreleased
+
+- D54, run-once services: a `compose-service` may say `"run": "once"` (migrations, init): the fragment gives it
+  `restart: "no"` and the label `org.open-atlas.run: once`, and what depends on it waits for
+  `service_completed_successfully`. The deploy executor takes exit 0 of such a container as done and fails at once on
+  another code (with the code), instead of waiting `health_seconds` for it to keep running and rolling back (Loom's
+  `loom-migrate`, `loom-plane`). It runs on every deploy. A run-once service has no health check and no other restart;
+  `compose.restart: "no"` without `"run": "once"` is refused. A deploy with one needs an executor that can (`run-once`).
+- Executors 0.9.14 (the service executor with no change of its own).
+
+### After upgrading
+
+- Upgrade the deploy executors before deploying an app whose manifest has `"run": "once"`.
+- Manifests that set `compose.restart: "no"` (Loom) change it to `"run": "once"`; until then their deploy is refused.
+
 ## 0.3.0-rc.24
 
 - The `guide` verb (read-only, personal keys and the Deploy Assistant, not the check-up): what the Deployer can do, where a

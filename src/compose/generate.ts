@@ -28,6 +28,8 @@ export interface Component {
   type: string;
   dependsOn?: string[];
   service?: string;
+  /** D54: once runs to completion on every deploy (exit 0 is success); always (the default) keeps running. */
+  run?: "always" | "once";
   source?: Source;
   ports?: Port[];
   volumes?: Volume[];
@@ -130,15 +132,20 @@ function service(manifest: Manifest, c: Component, env: Environment, options: Ge
   const over = app.overrides?.[c.id] ?? {};
   const byId = new Map(manifest.components.map((x) => [x.id, x]));
   const deps = (c.dependsOn ?? []).map((id) => byId.get(id)!).filter((d) => d.type === "compose-service");
+  const once = c.run === "once";
+  const restart = (c.compose as Record<string, Yaml> | undefined)?.restart;
+  if (once && Array.isArray(c.health)) throw new ManifestError(`${manifest.app}/${c.id} runs once, so it has no health check: drop health`);
+  if (once && restart !== undefined && restart !== "no") throw new ManifestError(`${manifest.app}/${c.id} runs once, so its restart is "no", not ${JSON.stringify(restart)}: drop compose.restart`);
+  if (!once && restart === "no") throw new ManifestError(`${manifest.app}/${c.id} has restart "no": a service that runs to completion is "run": "once" (and needs no compose.restart)`);
   const s: Record<string, Yaml> = {
     image: imageRef(c.source!, app.version, env),
-    restart: "unless-stopped",
-    labels: { "org.open-atlas.app": manifest.app, "org.open-atlas.component": c.id, "org.open-atlas.version": app.version },
+    restart: once ? "no" : "unless-stopped",
+    labels: { "org.open-atlas.app": manifest.app, "org.open-atlas.component": c.id, "org.open-atlas.version": app.version, ...(once ? { "org.open-atlas.run": "once" } : {}) },
   };
   if (c.init) s.init = true;
   if (c.command) s.command = c.command;
   if (c.stopGracePeriod) s.stop_grace_period = c.stopGracePeriod;
-  if (deps.length) s.depends_on = Object.fromEntries(deps.map((d) => [d.service!, { condition: (d.health ?? "image") === "none" ? "service_started" : "service_healthy" }]));
+  if (deps.length) s.depends_on = Object.fromEntries(deps.map((d) => [d.service!, { condition: d.run === "once" ? "service_completed_successfully" : (d.health ?? "image") === "none" ? "service_started" : "service_healthy" }]));
   if (c.envFile && manifest.env) s.env_file = [`../${manifest.env.file}`];
   const ca = options.ca && app.ca !== false;
   const environment: Record<string, string> = { ...(ca ? { NODE_EXTRA_CA_CERTS: CA_PATH } : {}), ...Object.fromEntries(Object.entries(c.environment ?? {}).map(([k, v]) => [k, options.resolve ? options.resolve(v) : v])) };

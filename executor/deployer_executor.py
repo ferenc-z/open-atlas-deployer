@@ -70,9 +70,9 @@ from executor_core import (  # noqa: F401
     Refused, Restarting, load_env_file, now_iso, version_key, write_json)
 # <<< executor_core
 
-VERSION = "0.9.13"
+VERSION = "0.9.14"
 # Job kinds, plus what a deploy may ask for (bundle files, migrations): an older executor is not sent those.
-KINDS = ["build", "deploy", "env", "env-read", "bundle", "db-migration", "executor-upgrade", "deployer-upgrade"]
+KINDS = ["build", "deploy", "env", "env-read", "bundle", "db-migration", "run-once", "executor-upgrade", "deployer-upgrade"]
 ENV_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*\.env$")
 ENV_MAX_BYTES = 1024 * 1024
 BUILD_JSON_IN_IMAGE = "/opt/open-atlas/BUILD.json"
@@ -1105,9 +1105,18 @@ class Executor(ProtocolExecutor):
                     problems.append(f"{s}: no container")
                     continue
                 info = self.sh(["docker", "inspect", "-f",
-                                "{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.RestartCount}}|{{.Image}}", ids[0]],
+                                "{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.RestartCount}}|"
+                                '{{index .Config.Labels "org.open-atlas.run"}}|{{.State.ExitCode}}', ids[0]],
                                check=False).stdout.strip().split("|")
-                st, health, restarts = (info + ["", "", "0"])[:3]
+                st, health, restarts, run, code = (info + ["", "", "0", "", ""])[:5]
+                if run == "once":
+                    # D54: runs to completion on every deploy; exit 0 is done, any other code fails now, not at the deadline.
+                    if st == "exited" and code == "0":
+                        continue
+                    if st in ("exited", "dead"):
+                        return f"{s}: exited with code {code or '?'}"
+                    problems.append(f"{s}: still {st or 'starting'}")
+                    continue
                 if int(restarts or 0) > 3:
                     return f"{s}: restarted {restarts} times"
                 if st != "running" or (health and health != "healthy"):

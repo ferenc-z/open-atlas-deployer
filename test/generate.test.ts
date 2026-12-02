@@ -69,6 +69,31 @@ test("adds the environment's extra hosts to every service, after the manifest's 
   assert.match(generate([own], { ...env, extraHosts: ["uat.example.com:host-gateway"] })["shop/compose.yaml"], /extra_hosts:\n {6}- "db.local:10.0.0.5"\n {6}- "uat.example.com:host-gateway"/);
 });
 
+test("D54: a run-once service gets restart no and its label, and what depends on it waits for it to complete", () => {
+  const loom: Manifest = {
+    v: 1, app: "shop", appliesFrom: "1.0.0",
+    components: [
+      { id: "migrate", type: "compose-service", service: "shop-migrate", run: "once", source: { kind: "company-registry", registry: "ghcr", image: "shop" } },
+      { id: "web", type: "compose-service", service: "shop", dependsOn: ["migrate"], source: { kind: "company-registry", registry: "ghcr", image: "shop" } },
+    ],
+  };
+  const out = generate([loom], env)["shop/compose.yaml"];
+  assert.match(out, /shop-migrate:\n {4}image: "ghcr.io\/acme\/shop:1.2.0"\n {4}restart: "no"/);
+  assert.match(out, /org.open-atlas.run: "once"/);
+  assert.match(out, /depends_on:\n {6}shop-migrate:\n {8}condition: "service_completed_successfully"/);
+  assert.equal((out.match(/restart: "unless-stopped"/g) ?? []).length, 1, "the long-running service keeps its restart");
+  assert.equal((out.match(/org.open-atlas.run/g) ?? []).length, 1);
+});
+
+test("D54: a run-once service has no health check nor another restart, and restart no means run once", () => {
+  const one = (c: Record<string, unknown>): Manifest => ({ v: 1, app: "shop", appliesFrom: "1.0.0",
+    components: [{ id: "migrate", type: "compose-service", service: "shop-migrate", source: { kind: "public-registry", image: "busybox:1.36" }, ...c }] });
+  assert.throws(() => generate([one({ run: "once", health: ["CMD", "true"] })], env), ManifestError);
+  assert.throws(() => generate([one({ run: "once", compose: { restart: "on-failure" } })], env), /runs once/);
+  assert.throws(() => generate([one({ compose: { restart: "no" } })], env), /"run": "once"/);
+  assert.doesNotThrow(() => generate([one({ run: "once", compose: { restart: "no" } })], env));
+});
+
 test("refuses a service name or host port two apps both claim, and an unregistered registry", () => {
   const blog: Manifest = { v: 1, app: "blog", appliesFrom: "3.0.0", components: [
     { id: "web", type: "compose-service", service: "blog", source: { kind: "public-registry", image: "ghost:5.0" }, ports: [{ container: 2368, host: 18080 }] }] };

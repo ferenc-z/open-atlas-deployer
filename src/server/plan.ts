@@ -319,6 +319,7 @@ export function plan(ctx: PlanContext, version: string): Plan {
   if (fileVolumes.length && !bundle && !release) block("deploy/files", "The manifest mounts release files but has neither a bundle nor a release.");
   const kinds = executor.heartbeat?.kinds ?? [];
   if (executor.online && fileVolumes.length && bundle && !kinds.includes("bundle")) block("deploy/executor-old", `Executor ${executor.heartbeat?.version} cannot take files from a release bundle; upgrade the executor first.`);
+  if (executor.online && host && services.some((c) => c.run === "once") && !kinds.includes("run-once")) block("deploy/executor-old", `Executor ${executor.heartbeat?.version} waits for every service to keep running, so a "run": "once" service would fail the deploy; upgrade the executor first.`);
   if (executor.online && migrations.length && !kinds.includes("db-migration")) block("deploy/executor-old", `Executor ${executor.heartbeat?.version} cannot run database migrations; upgrade the executor first.`);
   const filesFrom = bundle ? { bundle: { repo: bundle.repo, tag: bundle.tag, asset: bundle.asset, sha256: bundle.digest.slice(7) } }
     : release ? { repo: release.repo, tag: release.tag.replaceAll("{version}", version) } : {};
