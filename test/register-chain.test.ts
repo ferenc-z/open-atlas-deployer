@@ -154,7 +154,7 @@ test("preview of a draft: kept on the draft; an unplaced worker comes with candi
   assert.deepEqual(store.registrationDraft(d.id)!.places.map((x) => x.worker), ["java_side"]);
 });
 
-test("preview of a business: worker places kept in worker_places with a history line; e2e unreadable still chains, with a note", async () => {
+test("preview of a business: worker places kept in worker_places with a history line; e2e unreadable stops the chain with one gap", async () => {
   const { store, regs, chains } = setup(sched());
   store.putFlow(flow("flw_load", "装载"));
   await regs.add("flw_load", [link(M), link(L)], admin);
@@ -171,6 +171,10 @@ test("preview of a business: worker places kept in worker_places with a history 
   const p = await down.chains.preview({ flow: "flw_load" });
   assert.ok(p.notes.some((n) => /Studio down/.test(n)), p.notes.join(" | "));
   assert.deepEqual(p.unscheduled, [{ service: "n1", reason: "failed" }], "the page says which service's schedule definitions were not read");
+  // 2026-12-02: no falling back to the canvas alone: one gap, no path, until the schedules are read.
+  assert.deepEqual(p.gaps.map((x) => x.kind), ["schedules-unread"]);
+  assert.deepEqual([p.edges.length, p.layers.length, p.entries.length, p.exits.length], [0, 0, 0, 0]);
+  assert.equal(p.segments.length, 2, "the registered groups stay listed");
   const none = setup();
   none.store.putFlow(flow("flw_load", "装载"));
   await none.regs.add("flw_load", [link(M), link(L)], admin);

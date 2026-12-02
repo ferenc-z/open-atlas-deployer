@@ -6,7 +6,7 @@ import type { Anomaly, FlowDetail, Light } from "../server/services/ops-types.ts
 // ---- 7.5 `Preview` (the right side of the Register page) ----
 
 export type EdgeKindP = "link" | "s2s" | "mq" | "schedule" | "shared-entry" | "shared-exit" | "declared";
-export type GapKind = "disconnected" | "exit-unregistered" | "entry-unregistered" | "s2s-unpaired" | "mq-unpaired" | "worker-unplaced" | "group-missing";
+export type GapKind = "disconnected" | "exit-unregistered" | "entry-unregistered" | "s2s-unpaired" | "mq-unpaired" | "worker-unplaced" | "group-missing" | "schedules-unread";
 
 /** A group of the preview: `missing` is one NiFi no longer has (a group somebody else holds is refused when it is added, not listed here). */
 export interface PreviewGroup { ref: string; service: string; group: { id: string; name: string; path?: string }; link?: string | null; state: "ok" | "missing" }

@@ -3,6 +3,19 @@
 A tag `v<version>` publishes the image and the GitHub release (`.github/workflows/release.yml`); the release notes are
 the section of this file under `## <version>`. A version with a `-` (such as `0.1.0-rc.1`) is a pre-release.
 
+## Unreleased
+
+- e2e_trace: a large saved-query result that Studio/Semalith keeps behind a `result_handle` (no rows inline) is now read
+  with `analyze_result`, 200 rows a page. It used to read as no rows: the import said "no steps in schedule_detail" for
+  every schedule, and the registration chaining saw no schedule definitions at all, so their hand-overs showed as gaps.
+  A handle that cannot be read, or a short read, is an error (the chaining says the schedules were not read).
+- Registration: when a service has an e2e_trace source but its schedule definitions cannot be read (or come back with
+  no schedules or no steps), the preview no longer falls back to chaining the groups by canvas links alone, which gives
+  a wrong path for a manager/worker system. It shows one gap, `schedules-unread`, draws no path and cannot be
+  registered until the schedules are read. A service without an e2e_trace source still chains by the canvas.
+- [ ] OMA: republish the Deploy Assistant (Skill `nifi-ops`: on a `schedules-unread` gap, tell the owner to have the
+  e2e_trace source fixed and stop, no analysis from the canvas).
+
 ## 0.3.0-rc.26
 
 - A service's Certificates page rolls a certificate out in one step: "Roll out vN" opens one dialog (files, keys,

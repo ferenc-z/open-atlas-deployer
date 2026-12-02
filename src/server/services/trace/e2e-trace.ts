@@ -51,6 +51,39 @@ export interface E2eDeps {
 type Row = Record<string, string | number | null>;
 
 /** A saved query's rows: the first collection in the result, with the attribute namespaces taken off. */
+/** 2026-12-02: Studio's analyze_result shows at most this many rows per answer (duck.clj max-rows), so a result kept
+ *  behind a handle is read in pages of it; and it reads at most this many rows (ATLAS_ANALYSIS_MAX_ROWS' default). */
+export const HANDLE_PAGE = 200;
+export const HANDLE_ROWS_MAX = 20000;
+const localName = (k: string) => k.replace(/^[^/]*\//, "");
+const cell = (v: unknown): string | number | null => (v === null || v === undefined ? null : typeof v === "number" || typeof v === "string" ? v : typeof v === "boolean" ? String(v) : JSON.stringify(v));
+
+/**
+ * 2026-12-02 (owner's server, schedule_detail of 127 rows): a large saved-query result comes back as a result_handle
+ * with no rows inline. It used to read as no rows (the import said "no steps", the registration chaining saw no
+ * schedules at all). The rows are now read through analyze_result on the handle, a page at a time; what cannot be read
+ * is an error, never an empty answer. truncated: more rows than HANDLE_ROWS_MAX.
+ */
+export async function rowsByHandle(c: { call(name: string, args: Record<string, unknown>): Promise<any> }, handle: string, total?: number): Promise<{ rows: Row[]; truncated: boolean }> {
+  const rows: Row[] = [];
+  let expected = typeof total === "number" && total >= 0 ? total : undefined;
+  for (let offset = 0; offset < HANDLE_ROWS_MAX; offset += HANDLE_PAGE) {
+    let a: any;
+    try { a = await c.call("analyze_result", { result_handle: handle, sql: `SELECT * FROM data LIMIT ${HANDLE_PAGE} OFFSET ${offset}` }); }
+    catch (error) { throw new E2eError(502, "e2e/handle", `Studio kept the result behind a handle, and reading it failed: ${(error as Error).message}`); }
+    const refused = a?.error ?? a?.refusal?.message ?? a?.refusal?.code;
+    if (refused) throw new E2eError(502, "e2e/handle", `Studio kept the result behind a handle, and reading it was refused: ${String(refused)}`);
+    if (!Array.isArray(a?.columns) || !Array.isArray(a?.rows)) throw new E2eError(502, "e2e/handle", "Studio's analyze_result answered without columns and rows.");
+    if (expected === undefined && typeof a["row-count"] === "number") expected = a["row-count"];
+    const cols = (a.columns as unknown[]).map((k) => localName(String(k)));
+    for (const r of a.rows as unknown[][]) rows.push(Object.fromEntries(cols.map((k, i) => [k, cell(r[i])])));
+    if (a.rows.length < HANDLE_PAGE || (expected !== undefined && rows.length >= expected)) break;
+  }
+  if (expected !== undefined && rows.length < Math.min(expected, HANDLE_ROWS_MAX)) throw new E2eError(502, "e2e/handle", `Studio's result has ${expected} rows and only ${rows.length} could be read through its handle.`);
+  return { rows, truncated: expected !== undefined ? rows.length < expected : rows.length >= HANDLE_ROWS_MAX };
+}
+
+/** The rows a saved query answered inline; truncated: the answer is a result_handle instead (read it with rowsByHandle). */
 export function rowsOf(answer: any): { rows: Row[]; truncated: boolean } {
   const result = answer?.result;
   const list = result && typeof result === "object" ? Object.values(result).find(Array.isArray) as unknown[] | undefined : undefined;
@@ -156,7 +189,11 @@ export class E2eTraceSource {
   async run(service: string, name: string, params: Record<string, string>): Promise<{ rows: Row[]; truncated: boolean }> {
     const c = this.client(service);
     if (!c) throw new E2eError(409, "e2e/not-configured", `${service} has no e2e_trace source: configure a Graph and a graph token first.`);
-    return rowsOf(await c.call("run_saved_query", { name, params }));
+    const answer = await c.call("run_saved_query", { name, params });
+    const inline = rowsOf(answer);
+    if (!answer?.result_handle || inline.rows.length) return inline;
+    const total = answer?.summary?.["row-count"] ?? answer?.["row-count"];
+    return rowsByHandle(c, String(answer.result_handle), typeof total === "number" ? total : undefined);
   }
 
   /** A check of the configuration: the schedules the graph reads. */
@@ -184,7 +221,7 @@ export class E2eTraceSource {
     const all = got.rows.map((r) => recordEvent(q.service, r)).sort((a, b) => a.at.localeCompare(b.at));
     const events = q.position ? all.filter((e) => atWorker(q.position!, e.attrs.worker_name)) : all;
     if (events.length || !q.position || q.key.name !== "correlation_id") {
-      return { events, ...(got.truncated && !events.length ? { missing: { reason: "error" as const, message: "Studio returned the result only as a handle (too many rows): narrow the time range." } } : {}) };
+      return { events, ...(got.truncated && !events.length ? { missing: { reason: "error" as const, message: `Studio's result has more rows than the Deployer reads (${HANDLE_ROWS_MAX}): narrow the time range.` } } : {}) };
     }
     // A gap: an earlier step named this worker as its next one, and the data went on to another worker afterwards.
     const worker = q.position.id;
@@ -232,6 +269,9 @@ export class E2eTraceSource {
   async schedules(service: string): Promise<{ headers: Row[]; details: Row[] } | null> {
     if (!this.client(service)) return null;
     const [headers, details] = await Promise.all([this.run(service, "e2e_schedules", {}), this.run(service, "e2e_schedule_steps", {})]);
+    // Part of the definitions would chain part of the hand-overs and miss the rest without a word: an error instead
+    // (the chaining notes that the schedules were not read).
+    if (headers.truncated || details.truncated) throw new E2eError(502, "e2e/partial", `Studio has more schedule rows than the Deployer reads (${HANDLE_ROWS_MAX}).`);
     return { headers: headers.rows, details: details.rows };
   }
 

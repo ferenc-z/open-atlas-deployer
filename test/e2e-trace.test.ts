@@ -13,7 +13,7 @@ import { e2eImport, mountE2eTrace } from "../src/server/services/trace/e2e-route
 import { publishModel } from "../src/server/services/flowmodel.ts";
 import { e2eSchedules } from "../src/server/services/ops-routes.ts";
 import { E2E_SAVED_QUERIES, e2eTraceContract } from "../src/server/services/trace/e2e-graph.ts";
-import { businessesFrom, E2eTraceSource, E2E_ID, recordEvent } from "../src/server/services/trace/e2e-trace.ts";
+import { businessesFrom, E2eTraceSource, E2E_ID, recordEvent, rowsByHandle } from "../src/server/services/trace/e2e-trace.ts";
 import { TraceEngine } from "../src/server/services/trace/engine.ts";
 import type { EvidenceAdapter, KeyQuery } from "../src/server/services/trace/events.ts";
 import { parseModel, type TraceModel } from "../src/server/services/trace/model.ts";
@@ -50,12 +50,37 @@ const step = (id: number, seq: number, w: number, name: string) => ({ row_key: `
 const DETAILS = [step(101, 2, 12, "pdf_parser"), step(101, 1, 11, "mail_reader"), step(101, 3, 13, "erp_pusher"), step(102, 1, 21, "sftp_fetcher"), step(102, 2, 22, "order_loader")];
 
 /** The data plane as Studio answers run_saved_query: the rows of the query's collection, namespaced. */
-function fakeStudio(opts: { durations?: { worker_name: string; p95_seconds: number; samples: number }[]; down?: boolean } = {}) {
+function fakeStudio(opts: { durations?: { worker_name: string; p95_seconds: number; samples: number }[]; down?: boolean; handleOver?: number; handleFails?: boolean } = {}) {
+  // 2026-12-02: like Semalith, a result over handleOver rows is kept behind a handle (no rows inline) and read with
+  // analyze_result, at most 200 rows an answer, columns by local name.
+  const handles = new Map<string, Record<string, unknown>[]>();
+  const kept = (answer: { result: Record<string, Record<string, unknown>[]> }) => {
+    const list = Object.values(answer.result)[0]!;
+    if (opts.handleOver === undefined || list.length <= opts.handleOver) return answer;
+    const id = `result_${handles.size + 1}`;
+    handles.set(id, list);
+    return { result_handle: id, storage: "temporary-file", summary: { "row-count": list.length } };
+  };
   const calls: { name: string; params: Record<string, string> }[] = [];
   const ns = (prefix: string, rows: object[]) => rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [`${prefix}/${k}`, v])));
   const client = (_url: string, token: string) => ({
-    async call(tool: string, args: Record<string, any>) {
+    async call(tool: string, args: Record<string, any>): Promise<any> {
+      if (tool === "analyze_result") {
+        if (opts.handleFails) return { error: "the handle is unknown or expired" };
+        const list = handles.get(args.result_handle);
+        assert.ok(list, `unknown handle ${args.result_handle}`);
+        const m = /^SELECT \* FROM data LIMIT (\d+) OFFSET (\d+)$/.exec(args.sql);
+        assert.ok(m, args.sql);
+        const columns = [...new Set(list.flatMap((r) => Object.keys(r)))];
+        const page = list.slice(Number(m[2]), Number(m[2]) + Math.min(Number(m[1]), 200));
+        return { columns: columns.map((k) => k.replace(/^[^/]*\//, "")), rows: page.map((r) => columns.map((k) => r[k] ?? null)), "row-count": list.length };
+      }
       assert.equal(tool, "run_saved_query");
+      return kept(await answer(args, token));
+    },
+  });
+  async function answer(args: Record<string, any>, token: string): Promise<any> {
+    {
       assert.equal(token, "oat_v1.test-graph-token");
       if (opts.down) throw new Error("connect ECONNREFUSED");
       const { name, params } = args as { name: string; params: Record<string, string> };
@@ -72,8 +97,8 @@ function fakeStudio(opts: { durations?: { worker_name: string; p95_seconds: numb
       if (name === "e2e_schedule_steps") return { result: { "e2e.step/all": ns("e2e.step", DETAILS) } };
       if (name === "e2e_worker_durations") return { result: { "e2e.durations/workers": ns("e2e.duration", (opts.durations ?? []).map((d) => ({ row_key: `invoice_email|${d.worker_name}`, schedule_name: "invoice_email", ...d }))) } };
       throw new Error(`no ${name}`);
-    },
-  });
+    }
+  }
   return { client, calls };
 }
 
@@ -322,4 +347,36 @@ test("2026-11-22: the failure records for e2e-failed, and the schedules look kin
   const e = await e2eSchedules(store, { store, e2e: e2eImport(source) }, "c250");
   assert.deepEqual(e?.schedules.map((s) => [s.id, s.workers, s.placedIn]), [["schedule-101", WORKERS, []], ["schedule-102", ["sftp_fetcher", "order_loader"], []]]);
   assert.equal(await e2eSchedules(store, { store, e2e: e2eImport(source) }, "n112"), null, "no source, no schedules");
+});
+
+test("2026-12-02: a result kept behind a handle is read through analyze_result, a page at a time; a handle that cannot be read is an error, not no rows", async () => {
+  // As the owner's server: run_saved_query answers only {result_handle, summary} once the result is large.
+  const inline = configured();
+  const { model: expected } = await inline.source.importModel("c250", { service: "c250", sources: [], businesses: [] });
+  const kept = configured(fakeStudio({ handleOver: 1 }));
+  const { model, notes } = await kept.source.importModel("c250", { service: "c250", sources: [], businesses: [] });
+  assert.deepEqual(model.businesses, expected.businesses);
+  assert.ok(!notes.some((n) => /no steps|part of the definitions/.test(n)), notes.join(" | "));
+  const rows = await kept.source.schedules("c250");
+  assert.ok(rows!.details.length > 1 && rows!.details.every((r) => r.schedule_id !== undefined && r.worker_name !== undefined));
+  // Pages: 450 rows in three answers of at most 200.
+  const big = Array.from({ length: 450 }, (_, i) => [i, `w${i}`]);
+  const asked: string[] = [];
+  const client = { async call(tool: string, args: Record<string, any>) {
+    assert.equal(tool, "analyze_result");
+    asked.push(args.sql);
+    const [, limit, offset] = /LIMIT (\d+) OFFSET (\d+)/.exec(args.sql)!.map(Number);
+    return { columns: ["e2e.step/schedule_seq", "e2e.step/worker_name"], rows: big.slice(offset, offset! + limit!), "row-count": big.length };
+  } };
+  const got = await rowsByHandle(client, "result_x", 450);
+  assert.equal(got.rows.length, 450);
+  assert.equal(got.truncated, false);
+  assert.deepEqual(got.rows[449], { schedule_seq: 449, worker_name: "w449" });
+  assert.equal(asked.length, 3);
+  // An expired handle: an error the chaining reports, never an empty schedule table.
+  const gone = configured(fakeStudio({ handleOver: 1, handleFails: true }));
+  await assert.rejects(gone.source.schedules("c250"), (e: Error & { code?: string }) => e.code === "e2e/handle" && /unknown or expired/.test(e.message));
+  // A short read (fewer rows than the summary said) is an error too.
+  const short = { async call() { return { columns: ["a"], rows: [[1]], "row-count": 5 }; } };
+  await assert.rejects(rowsByHandle(short, "result_y", 5), /only 1 could be read/);
 });

@@ -103,7 +103,7 @@ export type EdgeBasis = "topology" | "rpg-address" | "rpg-name" | "mq-props" | "
  *  module's port:<id>, link:<connection, funnel or schedule step>); component: the sending group's component. */
 export interface PreviewEdge { from: string; to: string; kind: EdgeKind; via: string; basis: EdgeBasis; inferred: boolean; quote?: string; handoff?: string; channel?: string; component?: string }
 export interface PreviewEnd { segment: string; label: string; channel?: string; component?: string }
-export type GapKind = "disconnected" | "exit-unregistered" | "entry-unregistered" | "s2s-unpaired" | "mq-unpaired" | "worker-unplaced" | "group-missing";
+export type GapKind = "disconnected" | "exit-unregistered" | "entry-unregistered" | "s2s-unpaired" | "mq-unpaired" | "worker-unplaced" | "group-missing" | "schedules-unread";
 export interface PreviewGap {
   id: string; kind: GapKind; segment: string | null; text: string;
   neighbor?: { service: string; group?: { id: string; name: string }; port?: string; link?: string | null };

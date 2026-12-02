@@ -229,7 +229,9 @@ export function RegisterPage({ workbenchUrl, environment, actions, canAsk }: { w
             )}
             {unscheduled.length > 0 && (
               <div className="rg-notice" role="note">
-                Schedule definitions are not read for <b>{unscheduled.map((u) => u.service).join(", ")}</b>{unscheduled.some((u) => u.reason === "failed") ? " (reading them failed)" : ""}, so hand-overs made by the schedule table cannot be seen. An admin connects them (the service's e2e_trace source, a Studio graph). Until then, tell such a hand-over in your words.
+                Schedule definitions are not read for <b>{unscheduled.map((u) => u.service).join(", ")}</b>{unscheduled.some((u) => u.reason === "failed")
+                  ? " (reading them failed), so the path is not drawn: without them the manager/worker hand-overs cannot be seen, and the canvas links alone would give a wrong path. An admin fixes the service's e2e_trace source (a Studio graph); then preview again."
+                  : ", so hand-overs made by the schedule table cannot be seen. An admin connects them (the service's e2e_trace source, a Studio graph). Until then, tell such a hand-over in your words."}
               </div>
             )}
             {problems.length > 0 && <div className="rg-problem"><b>Cannot use ({problems.length})</b>{problems.map((p) => <span key={p}>{p}</span>)}</div>}

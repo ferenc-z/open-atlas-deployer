@@ -152,8 +152,14 @@ export class RegisterChain {
     let any = false;
     for (const s of services) {
       let got: ScheduleRows | null;
-      try { got = await this.d.schedules(s); } catch (error) { notes.push(`${s} 的 e2e_trace schedule 定义没读到（${(error as Error).message}），这次没按 schedule 串。`); missing.push({ service: s, reason: "failed" }); continue; }
+      try { got = await this.d.schedules(s); } catch (error) { notes.push(`${s} 的 e2e_trace schedule 定义没读到（${(error as Error).message}）。`); missing.push({ service: s, reason: "failed" }); continue; }
       if (!got) { missing.push({ service: s, reason: "not-configured" }); continue; }
+      // A configured source with no headers or no steps is a read that went wrong, not a business without schedules.
+      if (!got.headers.length || !got.details.length) {
+        notes.push(`${s} 的 e2e_trace 读回来 ${got.headers.length} 个 schedule、${got.details.length} 个步骤，定义不完整。`);
+        missing.push({ service: s, reason: "failed" });
+        continue;
+      }
       any = true;
       for (const h of got.headers) headers.set(String(h.schedule_id), h);
       for (const r of got.details) details.set(`${r.schedule_id}|${r.schedule_seq}|${r.worker_id}`, r);
@@ -196,6 +202,15 @@ export class RegisterChain {
     if (!schedules && !notes.length) notes.push(this.d.schedules ? "这些服务没有配置 e2e_trace 或没读到 schedule 定义，这次只按画布串，没有 schedule 这部分。" : "这个 Deployer 没接 e2e_trace，这次只按画布串，没有 schedule 这部分。");
     p.notes.push(...notes);
     if (missing.length) p.unscheduled = missing;
+    // The service runs manager/worker schedules but their definitions were not read: no falling back to the canvas alone
+    // (owner 2026-12-02). The workers' groups are not joined by links, so a canvas-only chain is a wrong picture and its
+    // gaps wrong questions. One gap stands until the schedules are read; the groups stay listed.
+    const failed = missing.filter((m) => m.reason === "failed").map((m) => m.service);
+    if (failed.length) {
+      p.layers = []; p.edges = []; p.entries = []; p.exits = [];
+      p.gaps = [{ id: "gap-schedules-unread", kind: "schedules-unread", segment: null, neighbor: { service: failed.join(", ") },
+        text: `${failed.join("、")} 的 schedule 定义（e2e_trace）没读到，manager/worker 的交接看不到，所以没有按画布连线串这条业务。要管理员先修好 e2e_trace（服务的 e2e 数据源、Studio 图谱），再重新预览。` }];
+    }
     return p;
   }
 
