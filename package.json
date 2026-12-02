@@ -1,6 +1,6 @@
 {
   "name": "open-atlas-deployer",
-  "version": "0.3.0-rc.24",
+  "version": "0.3.0-rc.25",
   "private": true,
   "type": "module",
   "engines": {

@@ -3,7 +3,7 @@
 A tag `v<version>` publishes the image and the GitHub release (`.github/workflows/release.yml`); the release notes are
 the section of this file under `## <version>`. A version with a `-` (such as `0.1.0-rc.1`) is a pre-release.
 
-## Unreleased
+## 0.3.0-rc.25
 
 - D54, run-once services: a `compose-service` may say `"run": "once"` (migrations, init): the fragment gives it
   `restart: "no"` and the label `org.open-atlas.run: once`, and what depends on it waits for
