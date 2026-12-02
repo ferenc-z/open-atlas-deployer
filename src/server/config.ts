@@ -32,6 +32,8 @@ export interface Config {
   compareKey?: string;
   /** The Deployer's own env templates (env.template in a manifest). */
   templatesDir: string;
+  /** The guide for the Deploy Assistant (docs/guide/<id>.md); docs/guide when unset. */
+  guideDir?: string;
   /** §15.6 ②: the manifests this Deployer ships for the first setup (only Workbench's). */
   initialManifestsDir: string;
   /** GitHub's API (release bundles, release.json for contracts); a stand-in for tests and local runs. */
@@ -86,7 +88,8 @@ export interface Config {
   devSkipSetup?: boolean;
 }
 
-/** `tokens`: tokens pasted on the page (D45), by the *_FILE setting they stand for; a file set in `env` wins. */
+/** `tokens`: tokens pasted on the page (D45), by the *_FILE setting they stand for; used when `env` names no file
+ * (DeployerSettings.env() leaves the file out when the page has a token, so the page wins). */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, tokens: Record<string, () => string> = {}): Config {
   const token = (key: string): TokenSource => (env[key] ? resolve(env[key]!) : tokens[key]);
   const workbenchUrl = env.DEPLOYER_WORKBENCH_URL;
@@ -109,6 +112,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, tokens: Record<
     ...(env.DEPLOYER_CREDENTIAL_ENCRYPTION_KEY ? { credentialKey: env.DEPLOYER_CREDENTIAL_ENCRYPTION_KEY } : {}),
     ...(env.DEPLOYER_COMPARE_KEY ? { compareKey: env.DEPLOYER_COMPARE_KEY } : {}),
     templatesDir: resolve(env.DEPLOYER_TEMPLATES_DIR ?? "templates"),
+    guideDir: resolve(env.DEPLOYER_GUIDE_DIR ?? "docs/guide"),
     initialManifestsDir: resolve(env.DEPLOYER_INITIAL_MANIFESTS_DIR ?? "manifests/initial"),
     githubApi: env.DEPLOYER_GITHUB_API ?? "https://api.github.com",
     ...(env.DEPLOYER_RELEASE_REPO ? { deployerRelease: releaseSource(env.DEPLOYER_RELEASE_REPO) } : {}),

@@ -1,5 +1,5 @@
-// D45: the Deployer's own settings, beside the apps' environment variables. What deployer.env sets wins and is only
-// shown; the rest can be set here, one row at a time. The Deployer is wired when it starts, so a saved change waits
+// D45: the Deployer's own settings, beside the apps' environment variables. Everything but the fixed ones can be set
+// here, one row at a time; a value set here wins over deployer.env, which is the fallback (2026-12-02). The Deployer is wired when it starts, so a saved change waits
 // for the next start, which this page can trigger (and then waits for the Deployer to answer again).
 
 import { useCallback, useEffect, useState } from "react";
@@ -52,7 +52,7 @@ export function DeployerSettingsPanel({ onChanged }: { onChanged: (v: DeployerSe
     <section className="card panel">
       <div className="toolbar">
         <h2>Deployer</h2>
-        <span className="muted">The Deployer's own settings. What deployer.env sets wins and is shown here only; the rest can be set here. Tokens are kept sealed and never shown again.</span>
+        <span className="muted">The Deployer's own settings. A value set here wins over deployer.env; remove it to go back to the file. Only the fixed ones stay in deployer.env. Tokens are kept sealed and never shown again.</span>
       </div>
       {restarting ? <p className="banner info inline">Restarting the Deployer… this page carries on when it answers again.</p>
         : data.pending && (
@@ -94,9 +94,10 @@ function SettingLine({ row, onSaved }: { row: SettingRow; onSaved: (v: DeployerS
     api.saveDeployerSettings([{ key: row.key, value }]).then((v) => { setEditing(false); onSaved(v); }, (e: api.ApiError) => setError(toFail(e)));
   };
   const remove = async () => {
-    if (await ask(`Remove the value of ${row.key} set on this page?${row.kind === "secret" ? "" : " The default applies (or nothing) at the next start."}`, { confirm: "Remove", danger: true })) save(null);
+    const after = row.fileValue ? " The value in deployer.env applies at the next start." : row.kind === "secret" ? "" : " The default applies (or nothing) at the next start.";
+    if (await ask(`Remove the value of ${row.key} set on this page?${after}`, { confirm: "Remove", danger: true })) save(null);
   };
-  const begin = () => { setText(secret ? "" : row.pending?.value ?? (row.source === "page" ? row.value ?? "" : "")); setError(undefined); setEditing(true); };
+  const begin = () => { setText(secret ? "" : row.pending?.value ?? (row.source === "default" ? "" : row.value ?? "")); setError(undefined); setEditing(true); };
   return (
     <tr>
       <td><span className="mono">{row.key}</span><br /><span className="small muted">{row.help}</span></td>
@@ -108,6 +109,7 @@ function SettingLine({ row, onSaved }: { row: SettingRow; onSaved: (v: DeployerS
             <button onClick={() => setEditing(false)}>Cancel</button>
           </div>
         ) : <Value row={row} />}
+        {row.source === "page" && row.fileValue && !editing && <div className="small muted">deployer.env: <span className="mono">{row.fileValue}</span></div>}
         {row.pending && !editing && (
           <div className="small"><span className="badge warn">At the next start</span> {row.pending.cleared ? "removed" : row.pending.set ? <span className="mono">{MASK}</span> : <span className="mono">{row.pending.value}</span>}</div>
         )}
@@ -115,7 +117,7 @@ function SettingLine({ row, onSaved }: { row: SettingRow; onSaved: (v: DeployerS
       </td>
       <td className="muted small">{row.source ? SOURCE[row.source] : "—"}{row.updatedBy && row.source !== "file" ? <><br />by {row.updatedBy}</> : null}</td>
       <td className="actions">
-        {row.locked ? <span className="small muted" title={row.locked}>{row.kind === "fixed" ? "deployer.env only" : "In deployer.env"}</span> : !editing && (
+        {row.locked ? <span className="small muted" title={row.locked}>{row.kind === "fixed" ? "deployer.env only" : "Cannot be kept sealed"}</span> : !editing && (
           <>
             <button className="link" onClick={begin}>{row.source === "page" || row.pending ? "Change" : "Set"}</button>
             {(row.source === "page" || (row.pending && !row.pending.cleared)) && <button className="link" onClick={remove}>Remove</button>}
@@ -133,6 +135,11 @@ function WorkbenchKeyRow({ data, onSaved }: { data: DeployerSettingsView; onSave
   const [error, setError] = useState<Fail | undefined>();
   const k = data.workbenchKey;
   const save = () => { setError(undefined); api.setWorkbenchKey(text.trim()).then(() => { setEditing(false); setText(""); onSaved(); }, (e: api.ApiError) => setError(toFail(e))); };
+  const clear = async () => {
+    if (!(await ask("Remove the Workbench API key pasted on this page? The key in DEPLOYER_WORKBENCH_API_KEY_FILE, if any, is used at once.", { confirm: "Remove", danger: true }))) return;
+    setError(undefined);
+    api.clearWorkbenchKey().then(() => onSaved(), (e: api.ApiError) => setError(toFail(e)));
+  };
   return (
     <tr>
       <td><span className="mono">Workbench API key</span><br /><span className="small muted">From Workbench Administration → API keys; checked against Workbench and in effect at once.</span></td>
@@ -148,8 +155,13 @@ function WorkbenchKeyRow({ data, onSaved }: { data: DeployerSettingsView; onSave
       </td>
       <td className="muted small">{k.source === "file" ? "DEPLOYER_WORKBENCH_API_KEY_FILE" : k.source === "page" ? "This page" : "—"}</td>
       <td className="actions">
-        {!k.canSet.ok ? <span className="small muted" title={k.canSet.reason}>{k.source === "file" ? "In deployer.env" : "Cannot be kept sealed"}</span>
-          : !editing && <button className="link" onClick={() => { setError(undefined); setEditing(true); }}>{k.source ? "Change" : "Set"}</button>}
+        {!k.canSet.ok ? <span className="small muted" title={k.canSet.reason}>Cannot be kept sealed</span>
+          : !editing && (
+            <>
+              <button className="link" onClick={() => { setError(undefined); setEditing(true); }}>{k.source ? "Change" : "Set"}</button>
+              {k.source === "page" && <button className="link" onClick={clear}>Remove</button>}
+            </>
+          )}
       </td>
     </tr>
   );

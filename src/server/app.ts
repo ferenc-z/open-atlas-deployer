@@ -4,7 +4,8 @@
 
 import { randomBytes, X509Certificate } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { extname, join, normalize } from "node:path";
+import { extname, join, normalize, resolve } from "node:path";
+import { listGuide, readGuide } from "./guide.ts";
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { Environment, Manifest } from "../compose/generate.ts";
@@ -435,7 +436,7 @@ export function createApp({ config, store, sessions, observer, deployments, vers
     } catch (error) { return environmentError(c, error); }
   });
 
-  // D45: the Deployer's own settings. deployer.env wins; what the page saves applies at the next start.
+  // D45: the Deployer's own settings. What the page sets wins over deployer.env (the fixed ones stay in the file); what the page saves applies at the next start.
   const deployerSettingsView = () => ({
     settings: deployerSettings.rows(), pending: deployerSettings.pending(), canRestart: !!deps.restart, startedAt: STARTED_AT,
     workbenchKey: { source: workbenchKey.source(), canSet: workbenchKey.canSet() },
@@ -1936,6 +1937,17 @@ export function createApp({ config, store, sessions, observer, deployments, vers
     if (!onboarding) return reject(c, 404, "assessment/not-configured", "Onboarding assessments are not enabled.");
     try { return await run(p, onboarding); } catch (error) { return assessmentError(c, error); }
   };
+  // The guide (the `guide` verb): docs/guide/<id>.md; no topic lists them, a topic gives its text.
+  api.get("/api/guide", async (c) => {
+    const p = await authenticate(c, "view");
+    if (p instanceof Response) return p;
+    const dir = config.guideDir ?? resolve("docs/guide");
+    const topic = c.req.query("topic");
+    if (!topic) return c.json({ topics: listGuide(dir) });
+    const text = readGuide(dir, topic);
+    if (text === null) return reject(c, 404, "guide/unknown-topic", `No guide topic ${topic}. Topics: ${listGuide(dir).map((t) => t.id).join(", ") || "none"}.`);
+    return c.json({ topic, text });
+  });
   api.get("/api/environment-facts", (c) => withOnboarding(c, "view", (_p, o) => c.json(o.environmentFacts())));
   api.get("/api/assessments", (c) => withOnboarding(c, "view", async (_p, o) => { await o.poll(); return c.json({ assessments: o.list().map((a) => o.view(a)), sourceReady: o.sourceReady }); }));
   api.post("/api/assessments", (c) => withOnboarding(c, "view", async (p, o) => {

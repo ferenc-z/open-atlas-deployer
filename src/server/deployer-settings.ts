@@ -2,7 +2,8 @@
 // database or trust a session (keys, the emergency password hash, where it listens and keeps data); those are only
 // shown. The rest (addresses, OMA's ids, the daily brief's hour, tokens) can be set on the Environment variables page:
 // kept in the state database, tokens sealed with DEPLOYER_CREDENTIAL_ENCRYPTION_KEY, read when the Deployer starts. A
-// value in deployer.env wins and the page cannot change it. The Deployer is wired once at start, so a change takes
+// value set on the page wins over deployer.env, whose value is the fallback when the page has none (2026-12-02; it
+// used to be the other way round, which left anything in the file locked). The Deployer is wired once at start, so a change takes
 // effect at the next start; the page can restart it (the container's restart policy brings it back).
 
 import { releaseSource } from "./config.ts";
@@ -89,6 +90,8 @@ export interface SettingRow {
   pending?: { value?: string; set?: boolean; cleared?: boolean };
   /** Why the page cannot change it. */
   locked?: string;
+  /** What deployer.env sets, the fallback when the page has no value (for a secret: the file's path). */
+  fileValue?: string;
   updatedBy?: string;
 }
 
@@ -111,17 +114,21 @@ export class DeployerSettings {
     this.atStart = this.held();
   }
 
-  /** The environment config.ts reads: deployer.env, then the page's plain values for keys the file leaves unset. */
+  /** The environment config.ts reads: deployer.env, with the page's plain values over it. A token pasted on the page
+   * takes its *_FILE key out, so config.ts reads the page's token instead of the file. */
   env(): NodeJS.ProcessEnv {
     const out: NodeJS.ProcessEnv = { ...this.file };
-    for (const [key, value] of this.atStart) if (DEF.get(key)!.kind !== "secret" && !this.inFile(key)) out[key] = value;
+    for (const [key, value] of this.atStart) {
+      if (DEF.get(key)!.kind === "secret") delete out[key];
+      else out[key] = value;
+    }
     return out;
   }
 
-  /** Tokens pasted on the page, for the *_FILE settings the file leaves unset; read on every use. */
+  /** Tokens pasted on the page, by the *_FILE setting they stand for; read on every use. */
   tokens(): Record<string, () => string> {
     const out: Record<string, () => string> = {};
-    for (const [key, sealed] of this.atStart) if (DEF.get(key)!.kind === "secret" && !this.inFile(key)) out[key] = () => this.open(sealed);
+    for (const [key, sealed] of this.atStart) if (DEF.get(key)!.kind === "secret") out[key] = () => this.open(sealed);
     return out;
   }
 
@@ -131,18 +138,18 @@ export class DeployerSettings {
       const row: SettingRow = { key: d.key, kind: d.kind, group: d.group, help: d.help, source: null };
       const secret = d.kind === "secret" || d.hidden;
       const show = (v: string | undefined) => (secret ? { set: !!v } : v !== undefined ? { value: v } : {});
-      if (this.inFile(d.key)) {
+      if (d.kind !== "fixed" && this.atStart.has(d.key)) {
+        Object.assign(row, { source: "page" }, show(d.kind === "secret" ? "set" : this.atStart.get(d.key)));
+      } else if (this.inFile(d.key)) {
         const v = d.kind === "secret" ? (readToken(this.file[d.key]) ? this.file[d.key] : undefined) : this.file[d.key];
         Object.assign(row, { source: "file" }, d.kind === "secret" ? { set: !!v, value: this.file[d.key] } : show(v));
-        if (d.kind !== "fixed") row.locked = `Set in deployer.env, which wins over the page: change it there, or remove it there to set it here.`;
-      } else if (this.atStart.has(d.key)) {
-        Object.assign(row, { source: "page" }, show(d.kind === "secret" ? "set" : this.atStart.get(d.key)));
       } else if (d.default !== undefined) {
         Object.assign(row, { source: "default" }, show(d.default));
       } else if (secret) row.set = false;
       if (d.kind === "fixed") row.locked ??= "Kept in deployer.env: the Deployer needs it before it opens its state database.";
       else if (d.kind === "secret" && !this.box && !row.locked) row.locked = "DEPLOYER_CREDENTIAL_ENCRYPTION_KEY is not configured, so a token cannot be kept sealed.";
-      if (d.kind !== "fixed" && !this.inFile(d.key) && now.get(d.key) !== this.atStart.get(d.key)) {
+      if (d.kind !== "fixed" && this.inFile(d.key)) row.fileValue = this.file[d.key];
+      if (d.kind !== "fixed" && now.get(d.key) !== this.atStart.get(d.key)) {
         const v = now.get(d.key);
         row.pending = v === undefined ? { cleared: true } : d.kind === "secret" ? { set: true } : { value: v };
       }
@@ -163,7 +170,6 @@ export class DeployerSettings {
       const d = DEF.get(key);
       if (!d) { problems.push(`${key}: not a setting of the Deployer`); continue; }
       if (d.kind === "fixed") { problems.push(`${key}: kept in deployer.env, not on the page`); continue; }
-      if (this.inFile(key)) { problems.push(`${key}: set in deployer.env, which wins over the page`); continue; }
       const text = (value ?? "").trim();
       if (!text) { ready.push([key, null]); continue; }
       const problem = check(d, text);

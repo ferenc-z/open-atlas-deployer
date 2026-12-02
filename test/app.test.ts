@@ -428,7 +428,7 @@ test("§15: a new installation is set up with the emergency account up to Workbe
   assert.equal(setupStates(await (await t.request("/api/setup", { as: "admin" })).json())["workbench-key"], "next");
 });
 
-test("§15: a Workbench the Deployer did not deploy is taken over; a key in the file wins; PROD does not import the shipped manifest", async () => {
+test("§15: a Workbench the Deployer did not deploy is taken over; a key pasted on the page wins over the file; PROD does not import the shipped manifest", async () => {
   const services = fakeState();
   const t = setup({ services });
   let s = await (await t.request("/api/setup", { as: "viewer" })).json();
@@ -449,7 +449,9 @@ test("§15: a Workbench the Deployer did not deploy is taken over; a key in the 
   assert.match(setupStep(s, "workbench-deploy").detail, /deploy 1\.25\.1 or newer/);
   assert.deepEqual(setupStep(s, "workbench-deploy").workbench, { takeover: true, running: "1.24.0", version: "1.25.1", envRevisions: 0, envWritten: false });
   assert.equal(setupStates(s)["workbench-key"], "done");
-  assert.equal((await t.request("/api/setup/workbench-key", { method: "PUT", as: "admin", headers: { "content-type": "application/json", "x-csrf-token": "csrf-admin" }, body: JSON.stringify({ key: "wbk_test" }) })).status, 409, "the file wins");
+  assert.equal((await t.request("/api/setup/workbench-key", { method: "PUT", as: "admin", headers: { "content-type": "application/json", "x-csrf-token": "csrf-admin" }, body: JSON.stringify({ key: "wbk_test" }) })).status, 200, "a key pasted on the page wins over the file");
+  const cleared = await t.request("/api/setup/workbench-key", { method: "DELETE", as: "admin", headers: { "x-csrf-token": "csrf-admin" } });
+  assert.deepEqual(await cleared.json(), { source: "file" }, "removing it goes back to the file");
 
   services.workbench.roles.push({ id: "r_view", name: "deploy-viewer", enabled: true });
   deployedWorkbench(t);
@@ -2330,15 +2332,17 @@ test("D45: the Deployer's own settings are set on the page, checked, sealed, and
   assert.equal((await t.request("/api/deployer-settings", { as: "uat" })).status, 403);
   let view = await (await t.request("/api/deployer-settings", { as: "admin" })).json();
   assert.equal(row(view, "DEPLOYER_OMA_URL").source, "file");
-  assert.ok(row(view, "DEPLOYER_OMA_URL").locked);
+  assert.equal(row(view, "DEPLOYER_OMA_URL").locked, undefined, "what deployer.env sets can still be set here");
+  assert.equal(row(view, "DEPLOYER_OMA_URL").fileValue, "http://oma-from-file:8080");
+  assert.ok(row(view, "DEPLOYER_COMPARE_KEY").locked, "the fixed ones stay in deployer.env");
   assert.deepEqual([row(view, "DEPLOYER_CREDENTIAL_ENCRYPTION_KEY").set, row(view, "DEPLOYER_CREDENTIAL_ENCRYPTION_KEY").value], [true, undefined], "keys are never shown");
   assert.equal(row(view, "DEPLOYER_BRIEF_HOUR").source, "default");
   assert.equal(view.pending, false);
 
-  // Checked all together; nothing is kept when one is wrong. The file and the fixed ones are refused.
+  // Checked all together; nothing is kept when one is wrong. The fixed ones are refused.
   const bad = await put([{ key: "DEPLOYER_BRIEF_HOUR", value: "25" }, { key: "DEPLOYER_OMA_AGENT", value: "agent_1" }, { key: "DEPLOYER_OMA_URL", value: "http://x" }, { key: "DEPLOYER_COMPARE_KEY", value: "k" }, { key: "DEPLOYER_RELEASE_REPO", value: "gitlab:a/b" }]);
   assert.equal(bad.status, 400);
-  assert.equal(((await bad.json()).details as string[]).length, 4);
+  assert.equal(((await bad.json()).details as string[]).length, 3);
   assert.equal(t.store.setting("deployer-setting:DEPLOYER_OMA_AGENT"), undefined);
   assert.equal((await put([{ key: "DEPLOYER_OMA_AGENT", value: "agent_1" }], "uat")).status, 403);
 
@@ -2354,10 +2358,16 @@ test("D45: the Deployer's own settings are set on the page, checked, sealed, and
   assert.equal((await put([{ key: "DEPLOYER_OMA_AGENT", value: "agent_1" }])).status, 200);
   assert.equal(t.store.listAudit(50, { action: "setting.changed", target: "deployer-setting:DEPLOYER_OMA_AGENT" }).length, 1, "an unchanged value is not saved again");
 
-  // The next start: the file still wins, the page fills in the rest, the token is read through the sealed value.
-  const next = new DeployerSettings(t.store, t.box, { DEPLOYER_WORKBENCH_URL: "http://workbench:8090", DEPLOYER_OMA_URL: "http://oma-from-file:8080" });
+  // A value in deployer.env can be overridden here.
+  assert.equal((await put([{ key: "DEPLOYER_OMA_URL", value: "http://oma-from-page:8080" }])).status, 200);
+
+  // The next start: the page wins over the file, the file fills in the rest, the token is read through the sealed value
+  // even though the file names a token file too.
+  const fileEnv = { DEPLOYER_WORKBENCH_URL: "http://workbench:8090", DEPLOYER_OMA_URL: "http://oma-from-file:8080", DEPLOYER_STUDIO_TOKEN_FILE: "/nonexistent/studio.token" };
+  const next = new DeployerSettings(t.store, t.box, fileEnv);
   const config = loadConfig(next.env(), next.tokens());
-  assert.equal(config.omaUrl, "http://oma-from-file:8080");
+  assert.equal(config.omaUrl, "http://oma-from-page:8080");
+  assert.equal(config.workbenchUrl, "http://workbench:8090");
   assert.equal(config.omaAgent, "agent_1");
   assert.deepEqual(config.omaVaults, ["v1", "v2", "v3"]);
   assert.equal(config.briefHour, 7);
@@ -2370,6 +2380,11 @@ test("D45: the Deployer's own settings are set on the page, checked, sealed, and
   assert.deepEqual(next.rows().find((r) => r.key === "DEPLOYER_BRIEF_HOUR")!.pending, { cleared: true });
   next.save([{ key: "DEPLOYER_BRIEF_HOUR", value: "7" }], { id: "a@x", via: "workbench" });
   assert.equal(next.pending(), false);
+
+  // Removing a page value that overrides the file goes back to the file at the next start.
+  next.save([{ key: "DEPLOYER_OMA_URL", value: null }], { id: "a@x", via: "workbench" });
+  assert.deepEqual(next.rows().find((r) => r.key === "DEPLOYER_OMA_URL")!.pending, { cleared: true });
+  assert.equal(loadConfig(new DeployerSettings(t.store, t.box, fileEnv).env()).omaUrl, "http://oma-from-file:8080");
 
   // A restart waits for running jobs.
   t.store.addJob({ id: "deploy-1", kind: "deploy", app: "shop", version: "1.2.0", environment: "uat", fromVersion: null, manifest: null, pinFrom: null, request: {} }, { id: "test", via: "cli" });

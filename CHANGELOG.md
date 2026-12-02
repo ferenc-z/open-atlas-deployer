@@ -3,6 +3,17 @@
 A tag `v<version>` publishes the image and the GitHub release (`.github/workflows/release.yml`); the release notes are
 the section of this file under `## <version>`. A version with a `-` (such as `0.1.0-rc.1`) is a pre-release.
 
+## Unreleased
+
+- The `guide` verb (read-only, personal keys and the Deploy Assistant, not the check-up): what the Deployer can do, where a
+  feature is, who may use it; the text is `docs/guide/<id>.md`, which the image carries (`DEPLOYER_GUIDE_DIR` to move it).
+
+### After upgrading
+
+- [ ] OMA: republish the Deploy Assistant (`guide` joins `allowed_tools`, and `agents/deploy-assistant.md` says to read it first
+  for questions about the Deployer itself). Run `bin/publish-assistant.ts`, then point `DEPLOYER_OMA_AGENT` and the
+  Workbench Business Agent "Deploy Assistant" at the new agent.
+
 ## 0.3.0-rc.22
 
 - Register a business (prototype Register-v3.html): the steps on the left and one assistant chat for the draft in a column

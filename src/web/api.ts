@@ -65,6 +65,7 @@ export const createEnvironment = (form: Record<string, string>) => call<{ revisi
 export const importWorkbenchManifest = () => call<{ revision: number }>("POST", "setup/workbench-manifest", {});
 export const generateWorkbenchEnv = (adminEmail: string, deployerUrl: string) => call<{ revision: number; password: string; job: string | null }>("POST", "setup/workbench-env", { adminEmail, deployerUrl });
 export const setWorkbenchKey = (key: string) => call<{ source: string }>("PUT", "setup/workbench-key", { key });
+export const clearWorkbenchKey = () => call<{ source: string | null }>("DELETE", "setup/workbench-key");
 export const createWorkbenchGroups = () => call<{ created: string[] }>("POST", "setup/workbench-groups", {});
 export const addDeployerLink = (deployerUrl: string) => call<{ revision: number }>("POST", "setup/workbench-applinks", { deployerUrl });
 /** Step 6 (L3): what the AI features still need; the Deployer's entry in Workbench's application list. */

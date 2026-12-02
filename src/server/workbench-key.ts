@@ -1,6 +1,6 @@
 // The Deployer's Workbench API key (§15.6 ③): an administrator pastes it on the Setup page and it is kept sealed with
-// DEPLOYER_CREDENTIAL_ENCRYPTION_KEY in the state database, in effect at once. DEPLOYER_WORKBENCH_API_KEY_FILE stays;
-// when the file has a key, the file wins and the page cannot change it.
+// DEPLOYER_CREDENTIAL_ENCRYPTION_KEY in the state database, in effect at once. DEPLOYER_WORKBENCH_API_KEY_FILE stays as
+// the fallback: a key pasted on the page wins over it (2026-12-02), and removing it there goes back to the file.
 
 import type { SecretBox } from "./secretbox.ts";
 import type { Actor, Store } from "./store.ts";
@@ -21,15 +21,14 @@ export class WorkbenchKey {
 
   /** Where the key in use comes from. */
   source(): "file" | "page" | null {
-    if (readToken(this.file)) return "file";
-    return this.fromPage() ? "page" : null;
+    if (this.fromPage()) return "page";
+    return readToken(this.file) ? "file" : null;
   }
 
-  value(): string { return readToken(this.file) || this.fromPage(); }
+  value(): string { return this.fromPage() || readToken(this.file); }
 
-  /** Whether the page may set the key: it needs the credential key, and no key in the file. */
+  /** Whether the page may set the key: it needs the credential key. */
   canSet(): { ok: true } | { ok: false; reason: string } {
-    if (readToken(this.file)) return { ok: false, reason: `The key comes from ${this.file}, which wins over the page: change it there.` };
     if (!this.box) return { ok: false, reason: "DEPLOYER_CREDENTIAL_ENCRYPTION_KEY is not configured, so the key cannot be kept sealed." };
     return { ok: true };
   }

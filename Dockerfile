@@ -35,6 +35,7 @@ COPY schema ./schema
 COPY templates ./templates
 COPY manifests ./manifests
 COPY agents ./agents
+COPY docs/guide ./docs/guide
 COPY bin ./bin
 # The state (deployer.db, environment.json, templates kept from assessments) lives in /data/deployer, a host
 # directory owned by 1000:1000; files the settings point at (tokens, keys) must be readable by 1000 too.
